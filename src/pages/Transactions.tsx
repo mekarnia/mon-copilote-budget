@@ -4,14 +4,13 @@ import { useCategories, useToVerifyCount, useTransactions, useWallets } from "@/
 import { Money, Empty, Bandeau, BandeauStat } from "@/components/ui";
 import { CategoryBadge, IconLeft, IconRight, IconSearch, IconWarning } from "@/components/icons";
 import { currentMonth, dayLabel, monthLabel, shiftMonth } from "@shared/dates";
+import { effet, mouvements } from "@shared/mouvements";
 import type { Transaction } from "@shared/types";
 
 function amountOf(t: Transaction, walletId: number | null) {
-  // Vu d'un portefeuille, un virement entre ou sort ; vu de l'ensemble, il ne fait que déplacer.
-  if (t.type === "transfer" && walletId) return t.toWalletId === walletId ? { cents: t.amount, cls: "text-emerald-600" } : { cents: -t.amount, cls: "" };
-  if (t.type === "income") return { cents: t.amount, cls: "text-emerald-600" };
-  if (t.type === "transfer") return { cents: t.amount, cls: "text-slate-500" };
-  return { cents: -t.amount, cls: "" };
+  const cents = effet(t, walletId);
+  if (t.type === "transfer" && !walletId) return { cents, cls: "text-slate-500" };
+  return { cents, cls: cents > 0 ? "text-emerald-600" : "" };
 }
 
 export function TransactionsPage() {
@@ -34,8 +33,9 @@ export function TransactionsPage() {
 
   const groups = new Map<string, Transaction[]>();
   for (const t of data) groups.set(t.date, [...(groups.get(t.date) ?? []), t]);
-  const entre = data.reduce((s, t) => s + Math.max(0, amountOf(t, walletId).cents), 0);
-  const sorti = data.reduce((s, t) => s + Math.max(0, -amountOf(t, walletId).cents), 0);
+  // Une correction de solde n'est ni une rentrée ni une dépense : mêlée aux mouvements, elle
+  // faisait croire à plus du double des sorties réelles. Elle a sa propre ligne.
+  const { entre, sorti, corrections } = mouvements(data, walletId);
   const spent = data.filter((t) => t.type === "expense" && !t.technical).reduce((s, t) => s + t.amount, 0);
 
   return (
@@ -58,9 +58,12 @@ export function TransactionsPage() {
           <p className="pb-1 text-[12px] text-white/75">{data.length} transaction{data.length > 1 ? "s" : ""}</p>
         </div>
         {walletId && (
-          <div className="grid grid-cols-2 gap-2">
-            <BandeauStat label={allMonths ? "Entré" : "Entré ce mois-là"} value={<Money cents={entre} short />} />
-            <BandeauStat label={allMonths ? "Sorti" : "Sorti ce mois-là"} value={<Money cents={sorti} short />} />
+          <div className="space-y-2">
+            <div className="grid grid-cols-2 gap-2">
+              <BandeauStat label={allMonths ? "Entré" : "Entré ce mois-là"} value={<Money cents={entre} short />} />
+              <BandeauStat label={allMonths ? "Sorti" : "Sorti ce mois-là"} value={<Money cents={sorti} short />} />
+            </div>
+            {corrections !== 0 && <p className="text-[12px] text-white/75">Corrections de solde : <Money cents={corrections} signed short /></p>}
           </div>
         )}
       </Bandeau>
