@@ -66,6 +66,8 @@ export const transactionInput = z
     note: z.string().trim().max(500).default(""),
     paymentMethod: z.enum(PAYMENT_METHODS).nullable().optional(),
     time: z.string().regex(/^\d{2}:\d{2}$/, "Heure attendue au format HH:MM").nullable().optional(),
+    /** Identifiant donné par l'appareil : renvoyer la même saisie ne crée pas de doublon. */
+    cleSaisie: z.string().uuid().optional(),
   })
   .superRefine((v, ctx) => {
     if (v.type === "transfer") {
@@ -168,6 +170,7 @@ export const contributeInput = z.object({
   amount: cents,
   fromWalletId: z.number().int(),
   date: isoDate.optional(),
+  cleSaisie: z.string().uuid().optional(),
 });
 
 export interface UpcomingBill {
@@ -196,6 +199,29 @@ export interface HomeSummary {
   redBudgets: BudgetLine[];
   projects: Project[];
   walletsTotal: number;
+}
+
+/** Un mois de portefeuilles : opening + income - expense + other = closing. */
+export interface MonthSummary {
+  month: string;
+  opening: number;
+  income: number;
+  expense: number;
+  result: number;
+  /** Virements vers les livrets, moins les retraits : montré à part, sans effet sur le total. */
+  saved: number;
+  /** Corrections de solde. */
+  other: number;
+  closing: number;
+}
+
+/** L'accueil en ligne : les mêmes chiffres, plus l'état réel des portefeuilles. */
+export interface AccueilFoyer extends HomeSummary {
+  wallets: Pick<Wallet, "id" | "name" | "type" | "balance">[];
+  summary: MonthSummary;
+  /** Portefeuilles courants, moins les factures à venir du mois et l'argent réservé aux projets. */
+  available: number;
+  reserved: number;
 }
 
 export interface LabelSuggestion {

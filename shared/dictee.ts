@@ -8,7 +8,7 @@
  */
 import type { Category, PaymentMethod, TransactionDraft, TxType, Wallet } from "./types.js";
 import { addDays } from "./dates.js";
-import { matchBankCategory, normalizeCategoryLabel } from "./banque.js";
+import { categorieDuNom, matchBankCategory, normalizeCategoryLabel } from "./banque.js";
 
 export interface ContexteDictee {
   categories: Category[];
@@ -123,8 +123,10 @@ function trouverLibelle(t: string, montant: { debut: number; fin: number } | nul
   const chez = t.match(/\bchez\s+(.+?)(?:\s+(?:hier|avant-hier|aujourd'hui|ce matin|ce soir|le \d|lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche|en |par |pour |avec )|[,.]|$)/i);
   if (chez) return capitaliser(chez[1].trim());
   let reste = montant ? t.slice(0, montant.debut) + " " + t.slice(montant.fin) : t;
+  // \b ne connaît pas les lettres accentuées : « payé » et « à » restaient dans le libellé.
   reste = reste
-    .replace(/\b(j'ai|jai|je|on|a|ai|pay[ée]s?|d[ée]pens[ée]s?|achet[ée]s?|pour|de|des|du|d'|en|par|le|la|les|un|une|au|aux|à|et|hier|avant-hier|aujourd'hui|ce matin|ce soir|carte|cb|esp[eè]ces?|liquide|cash|dinars?|da|dzd|euros?)\b/gi, " ")
+    .replace(/(^|[^\p{L}\p{N}])[dj]['’](?=\p{L})/giu, "$1 ")
+    .replace(/(^|[^\p{L}\p{N}])(j'ai|jai|je|on|a|ai|pay[ée]s?|d[ée]pens[ée]s?|achet[ée]s?|pour|de|des|du|d'|en|par|le|la|les|un|une|au|aux|à|et|hier|avant-hier|aujourd'hui|ce matin|ce soir|carte|cb|esp[eè]ces?|liquide|cash|dinars?|da|dzd|euros?)(?=[^\p{L}\p{N}]|$)/giu, "$1 ")
     .replace(/\s+/g, " ")
     .trim();
   return capitaliser(reste.slice(0, 60));
@@ -155,6 +157,11 @@ export function portefeuillePour(m: PaymentMethod, wallets: Pick<Wallet, "id" | 
   return wallets.find((w) => (m === "cash" ? w.type === "especes" : w.type === "courant"))?.id ?? null;
 }
 
+/** Le moyen de paiement qui va avec un portefeuille ; aucun pour un livret. */
+export function paiementDuPortefeuille(type: Wallet["type"] | undefined): PaymentMethod | null {
+  return type === "especes" ? "cash" : type === "courant" ? "card" : null;
+}
+
 /** Le moyen de paiement que la phrase nomme explicitement, ou null. */
 export function paiementDit(texte: string): PaymentMethod | null {
   return trouverPaiement(normalizeCategoryLabel(texte));
@@ -173,7 +180,7 @@ export function lireDictee(texte: string, today: string, ctx: ContexteDictee): L
   const parMotCle = matchBankCategory(ctx.categories, type, n, "");
   const parentDe = (id: number | null) => ctx.categories.find((c) => c.id === id)?.parentId ?? null;
   const precise = nommee !== null && parMotCle !== null && parentDe(parMotCle) === nommee ? parMotCle : null;
-  const categoryId = regle?.categoryId ?? precise ?? nommee ?? parMotCle;
+  const categoryId = categorieDuNom(ctx.categories, type, label) ?? regle?.categoryId ?? precise ?? nommee ?? parMotCle;
   // Rien de dit sur le paiement : celui du foyer par défaut (les espèces), même si une règle se souvient d'une carte.
   const paiement = paymentMethod ?? (type === "expense" ? ctx.paiementParDefaut ?? null : null);
   let walletId = regle?.walletId ?? null;

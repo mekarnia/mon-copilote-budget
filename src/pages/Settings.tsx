@@ -115,6 +115,7 @@ function WalletsSettings() {
             <div><p className="font-semibold">{w.name}{w.archived && " (archivé)"}</p><p className="text-sm text-slate-500">{WALLET_LABEL[w.type]}</p></div>
             <Money cents={w.balance} className="text-xl font-bold" />
           </div>
+          <Link to={`/transactions?walletId=${w.id}`} className="-my-1 flex h-11 items-center text-sm font-medium text-brand">Voir ses opérations ›</Link>
           {!w.archived && (
             <div className="grid grid-cols-2 gap-2">
               <button className="btn-ghost text-sm" onClick={() => { setAdjusting(w); setReal(w.balance); }}>Corriger le solde</button>
@@ -420,7 +421,7 @@ function BackupSettings() {
 
       <div className="card space-y-3">
         <h2 className="font-semibold">Clé IA (photo de ticket, dictée, catégorisation)</h2>
-        <p className="text-sm text-slate-500">Clé d'API Anthropic, stockée uniquement sur le serveur local. Sans clé, tout le reste fonctionne. {settings.aiKey ? `Clé enregistrée : ${settings.aiKey}` : "Aucune clé enregistrée."}</p>
+        <p className="text-sm text-slate-500">Clé d'API Anthropic, gardée sur le serveur : ni l'application ni les membres du foyer ne peuvent la relire. Sans clé, tout le reste fonctionne. {settings.aiKey ? `Clé enregistrée : ${settings.aiKey}` : "Aucune clé enregistrée."}</p>
         <form className="flex gap-2" onSubmit={async (e) => { e.preventDefault(); try { await saveSettings.mutateAsync({ aiKey: aiKey.trim() }); setAiKey(""); } catch { /* affiché ci-dessous */ } }}>
           <input className="input" type="password" value={aiKey} onChange={(e) => setAiKey(e.target.value)} placeholder="sk-ant-…" autoComplete="off" />
           <button className="btn-primary" disabled={!aiKey.trim()}>OK</button>

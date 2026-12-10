@@ -434,7 +434,7 @@ describe.skipIf(!actif)("étape 3 : IA et coach par la fonction serveur", async 
       return "Oui, il te reste 2 450 DA ce mois-ci.";
     },
     message(params: Json, texte: string) {
-      return { model: params.model, stop_reason: "end_turn", usage: { input_tokens: 1000, output_tokens: 200 }, content: [{ type: "text", text: texte }] };
+      return { model: params.model === "claude-haiku-4-5" ? "claude-haiku-4-5-20251001" : params.model, stop_reason: "end_turn", usage: { input_tokens: 1000, output_tokens: 200 }, content: [{ type: "text", text: texte }] };
     },
   };
   const anthropic = () => ({
@@ -528,6 +528,8 @@ describe.skipIf(!actif)("étape 3 : IA et coach par la fonction serveur", async 
     const u = await get("/api/ai/usage");
     expect(u).toMatchObject({ appels: 2, entree: 2000, sortie: 400, plafondCents: 500 });
     expect(u.parFonction.map((x: Json) => x.fonction).sort()).toEqual(["Dictée", "Photo de ticket"]);
+    // Anthropic répond avec un nom de modèle daté : la dictée doit quand même coûter quelque chose.
+    expect(Number(psql("select min(micro_usd) from public.ai_calls"))).toBeGreaterThan(0);
   });
 
   it("classe par l'IA les libellés inconnus, sans laisser passer de consigne cachée", async () => {
@@ -605,5 +607,79 @@ describe.skipIf(!actif)("étape 3 : IA et coach par la fonction serveur", async 
     await put("/api/settings", { aiKey: "" });
     expect((await get("/api/settings")).aiKey).toBe("");
     expect(psql("select count(*) from public.cles_ia").trim()).toBe("0");
+  });
+});
+
+describe.skipIf(!actif)("saisie fiable, mois et disponible", () => {
+  const ids: Record<string, number> = {};
+  const cle = "11111111-1111-4111-8111-111111111111";
+  const m1 = shiftMonth(mois, -1);
+  beforeAll(async () => {
+    psql(`truncate public.foyers cascade; delete from auth.users;
+          insert into auth.users (id, email) values ('${LUI}', 'lui@essai'), ('${INCONNU}', 'x@essai');`);
+    await commeUtilisateur(LUI).rpc("creer_foyer", { p_nom: "Essai", p_prenom: "Lui" });
+    for (const w of await get("/api/wallets") as unknown as Json[]) ids[w.name] = w.id;
+    for (const k of await get("/api/categories") as unknown as Json[]) ids[k.name] = k.id;
+  });
+  afterAll(() => { psql("truncate public.foyers cascade; delete from auth.users;"); });
+
+  it("la même saisie envoyée deux fois ne fait qu'une opération, à jour", async () => {
+    const saisie = { type: "expense", amount: 1000, date: todayIso(), walletId: ids["Espèces"], categoryId: ids["Supermarché"], label: "Supérette", cleSaisie: cle };
+    const a = await post("/api/transactions", saisie);
+    const b = await post("/api/transactions", { ...saisie, amount: 1200 });
+    expect(b.id).toBe(a.id);
+    const liste = await get("/api/transactions?q=sup") as unknown as Json[];
+    expect(liste).toHaveLength(1);
+    expect(liste[0].amount).toBe(1200);
+  });
+
+  it("une coupure pendant la relecture n'est pas un échec", async () => {
+    const vrai = etat.client as PostgrestClient;
+    const coupure = new PostgrestClient(PGREST, { headers: { Authorization: `Bearer ${jwt(LUI)}` }, retry: false, fetch: (async () => { throw new TypeError("Failed to fetch"); }) as typeof fetch });
+    etat.client = { from: (t: string) => (t === "transactions_detail" ? coupure : vrai).from(t), rpc: vrai.rpc.bind(vrai) };
+    const t = await post("/api/transactions", { type: "expense", amount: 500, date: todayIso(), walletId: ids["Espèces"], categoryId: ids["Boulangerie"], label: "Pain", cleSaisie: "22222222-2222-4222-8222-222222222222" });
+    expect(t.id).toBeGreaterThan(0);
+    etat.client = coupure;
+    await expect(post("/api/transactions", { type: "expense", amount: 500, date: todayIso(), walletId: ids["Espèces"], categoryId: ids["Boulangerie"], label: "Pain" })).rejects.toMatchObject({ status: 0, message: expect.stringMatching(/Connexion perdue/) });
+    etat.client = vrai;
+    expect(await get("/api/transactions?q=pain")).toHaveLength(1);
+  });
+
+  it("la clé d'un foyer ne touche pas l'opération d'un autre", async () => {
+    commeUtilisateur(INCONNU);
+    await (etat.client as PostgrestClient).rpc("creer_foyer", { p_nom: "Autre", p_prenom: "X" });
+    const w = (await get("/api/wallets") as unknown as Json[])[0], c = (await get("/api/categories") as unknown as Json[]).find((x) => x.name === "Supermarché")!;
+    await post("/api/transactions", { type: "expense", amount: 9, date: todayIso(), walletId: w.id, categoryId: c.id, label: "Pirate", cleSaisie: cle });
+    commeUtilisateur(LUI);
+    expect((await get("/api/transactions?q=sup") as unknown as Json[])[0].amount).toBe(1200);
+  });
+
+  it("reporte le solde d'un mois sur l'autre et met l'épargne à part", async () => {
+    const ajout = (type: string, amount: number, date: string, categorie: string, label: string) =>
+      post("/api/transactions", { type, amount, date, walletId: ids["Espèces"], categoryId: ids[categorie], label });
+    await ajout("income", 500000, `${m1}-10`, "Salaire", "Paie");
+    await ajout("expense", 200000, `${m1}-12`, "Supermarché", "Ardis");
+    await post("/api/transactions", { type: "transfer", amount: 50000, date: `${m1}-15`, walletId: ids["Espèces"], toWalletId: ids["Livret"], label: "Mis de côté" });
+    const prec = await get(`/api/summary?month=${m1}`);
+    expect(prec).toMatchObject({ opening: 0, income: 500000, expense: 200000, result: 300000, saved: 50000, other: 0, closing: 300000 });
+    const h = await get(`/api/home?month=${mois}`);
+    expect(h.summary).toMatchObject({ opening: 300000, income: 0, expense: 1700, closing: 298300 });
+    expect(h.walletsTotal).toBe(298300);
+    expect(h.available).toBe(248300); // le livret n'est pas de l'argent à dépenser
+    expect(h.wallets.map((w: Json) => w.name)).toEqual(["Compte courant", "Espèces", "Livret"]);
+    await post(`/api/wallets/${ids["Compte courant"]}/adjust`, { realBalance: 10000 });
+    const apres = (await get(`/api/home?month=${mois}`)).summary;
+    expect(apres.other).toBe(10000);
+    expect(apres.opening + apres.income - apres.expense + apres.other).toBe(apres.closing);
+  });
+
+  it("réserve l'argent d'un projet gardé sur un portefeuille courant", async () => {
+    const avant = (await get(`/api/home?month=${mois}`)).available;
+    const p = await post("/api/projects", { name: "Voiture", target: 900000, dueDate: null, walletId: ids["Compte courant"] });
+    const corps = { amount: 20000, fromWalletId: ids["Espèces"], cleSaisie: "33333333-3333-4333-8333-333333333333" };
+    await post(`/api/projects/${p.id}/contribute`, corps);
+    expect((await post(`/api/projects/${p.id}/contribute`, corps)).saved).toBe(20000);
+    const h = await get(`/api/home?month=${mois}`);
+    expect(h).toMatchObject({ reserved: 20000, available: avant - 20000 });
   });
 });

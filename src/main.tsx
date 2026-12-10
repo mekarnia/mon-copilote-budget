@@ -22,7 +22,11 @@ window.addEventListener("error", (e) => {
 }, true);
 
 const queryClient = new QueryClient({
-  defaultOptions: { queries: { staleTime: 10_000, retry: 1 } },
+  defaultOptions: {
+    queries: { staleTime: 10_000, retry: 1 },
+    // Hors ligne, une écriture « en pause » laisserait le bouton grisé sans rien dire : on tente, et on affiche l'erreur.
+    mutations: { networkMode: "always" },
+  },
 });
 
 ReactDOM.createRoot(document.getElementById("root")!).render(

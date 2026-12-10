@@ -57,6 +57,8 @@ function PeriodIndicator({ type, period, onPeriod }: { type: "expense" | "income
   if (!data) return <p className="text-slate-500">Chargement…</p>;
   const isExpense = type === "expense";
   const delta = pct(data.deltaPct);
+  // Diviser par six mois quand l'application n'en connaît que trois donnait une moyenne deux fois trop basse.
+  const moisRemplis = Math.max(1, data.points.filter((p) => p.value > 0).length);
   const good = data.deltaPct === null ? null : isExpense ? data.deltaPct <= 0 : data.deltaPct >= 0;
   return (
     <div className="space-y-4">
@@ -69,7 +71,7 @@ function PeriodIndicator({ type, period, onPeriod }: { type: "expense" | "income
         <div>
           <p className="text-3xl font-bold tabular-nums whitespace-nowrap">{formatCents(data.total)}</p>
           <p className="text-sm text-slate-500">
-            {data.range.granularity === "day" ? `${formatCents(data.perDay)} par jour` : `${formatCents(Math.round(data.total / Math.max(1, data.points.length)))} par mois`}
+            {data.range.granularity === "day" ? `${formatCents(data.perDay)} par jour` : `${formatCents(Math.round(data.total / moisRemplis))} par mois sur ${moisRemplis} mois`}
             {delta && <> · <span className={`font-semibold ${good ? "text-emerald-600" : "text-red-600"}`}>{delta} contre la période précédente</span></>}
           </p>
         </div>
@@ -177,7 +179,7 @@ function CumulativeCurve({ points, previous }: { points: Point[]; previous: Poin
   return (
     <div className="space-y-1">
       <div className="h-5 text-xs text-slate-600 dark:text-slate-300">
-        {sel ? <>{sel.label.length === 7 ? monthLabel(sel.label) : frDate(sel.date)} : <b>{formatCents(sel.cumulative)}</b> cumulés{sel.value > 0 && ` (+${formatCents(sel.value)})`}</> : <span className="text-slate-400">Cumul de la période, le mois précédent en pointillé.</span>}
+        {sel ? <>{sel.label.length === 7 ? monthLabel(sel.label) : frDate(sel.date)} : <b>{formatCents(sel.cumulative)}</b> cumulés{sel.value > 0 && ` (+${formatCents(sel.value)})`}</> : <span className="text-slate-400">Cumul de la période, la précédente en pointillé.</span>}
       </div>
       <svg viewBox={`0 0 ${W} ${H}`} className="w-full" role="img" aria-label="Dépenses cumulées" onMouseLeave={() => setHover(null)}>
         <line x1={0} x2={W} y1={y(0)} y2={y(0)} className="stroke-slate-300 dark:stroke-slate-600" strokeWidth={1} />

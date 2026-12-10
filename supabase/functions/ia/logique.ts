@@ -174,11 +174,21 @@ async function client(c: Contexte, { ignorerPlafond = false } = {}): Promise<Ant
   return c.deps.anthropic(cle);
 }
 
+/**
+ * Anthropic répond avec un nom daté (« claude-haiku-4-5-20251001 ») : le tarif se
+ * cherche donc par début de nom. Un modèle inconnu compte au prix le plus haut,
+ * pour que le plafond du mois ne soit jamais contourné par un coût à zéro.
+ */
+function tarifDe(modele: string) {
+  const nom = Object.keys(TARIFS).find((k) => modele === k || modele.startsWith(`${k}-`));
+  return TARIFS[nom ?? MODEL];
+}
+
 /** Note l'appel au journal. Le journal ne doit jamais faire échouer une réponse. */
 async function noter(c: Contexte, fonction: string, m: Message, debut: number) {
   try {
-    const t = TARIFS[m.model];
-    const micro = t ? Math.round(m.usage.input_tokens * t.entree + m.usage.output_tokens * t.sortie) : 0;
+    const t = tarifDe(m.model);
+    const micro = Math.round(m.usage.input_tokens * t.entree + m.usage.output_tokens * t.sortie);
     await c.deps.admin.from("ai_calls").insert({
       foyer_id: c.foyer, model: m.model, fonction, input_tokens: m.usage.input_tokens, output_tokens: m.usage.output_tokens,
       micro_usd: micro, duree_ms: Math.round(Date.now() - debut),

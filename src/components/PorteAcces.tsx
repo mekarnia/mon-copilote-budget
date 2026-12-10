@@ -2,7 +2,8 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { Session } from "@supabase/supabase-js";
 import { supabase } from "@/lib/supabase";
-import { executerEcheances } from "@/lib/backend";
+import { executerEcheances, oublierReferentiel } from "@/lib/backend";
+import { COUPURE, estCoupure } from "@/lib/erreur";
 
 export interface Membre { user_id: string; foyer_id: string; prenom: string; role: "proprietaire" | "membre" }
 
@@ -60,7 +61,10 @@ export function PorteAcces({ children }: { children: ReactNode }) {
   const precedent = useRef<string | undefined>(undefined);
   useEffect(() => {
     const id = session?.user.id;
-    if (precedent.current && precedent.current !== id) qc.removeQueries({ predicate: (q) => q.queryKey[0] !== "membre" });
+    if (precedent.current && precedent.current !== id) {
+      qc.removeQueries({ predicate: (q) => q.queryKey[0] !== "membre" });
+      oublierReferentiel();
+    }
     precedent.current = id;
   }, [session?.user.id, qc]);
 
@@ -68,7 +72,7 @@ export function PorteAcces({ children }: { children: ReactNode }) {
   if (recuperation && session) return <NouveauMotDePasse fini={finRecuperation} />;
   if (!session) return <Connexion />;
   if (membre.isLoading) return <div className="p-6" aria-busy="true" />;
-  if (membre.error) return <Cadre titre="Connexion impossible"><p className="text-sm text-rose-600">{(membre.error as Error).message}</p></Cadre>;
+  if (membre.error) return <Cadre titre="Connexion impossible"><p className="text-sm text-rose-600">{estCoupure(membre.error as Error) ? COUPURE : (membre.error as Error).message}</p><button className="btn-primary w-full" onClick={() => void membre.refetch()}>Réessayer</button></Cadre>;
   if (!membre.data) return <ChoixFoyer email={session.user.email ?? ""} apres={() => qc.invalidateQueries({ queryKey: ["membre"] })} />;
   return <>{children}</>;
 }

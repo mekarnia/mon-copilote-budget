@@ -1,4 +1,5 @@
 import { createClient } from "@supabase/supabase-js";
+import { fetchTenace } from "./reseau";
 
 /**
  * Le client Supabase du foyer.
@@ -15,6 +16,7 @@ if (!url || !cle) {
 }
 
 export const supabase = createClient(url, cle, {
+  global: { fetch: fetchTenace() },
   auth: {
     persistSession: true,
     autoRefreshToken: true,

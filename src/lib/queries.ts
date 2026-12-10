@@ -1,20 +1,23 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 import type {
-  BudgetLine, Category, CategoryInput, CategorySuggestion, HomeSummary, ImportBatch, ImportColumnMapping, ImportCommitInput,
-  ChatMessage, HabitSuggestion, ImportPreview, LabelSuggestion, Project, ProjectInput, Recurrence, RecurrenceInput, Transaction, TransactionDraft, WeeklyAdvice,
+  BudgetLine, Category, CategoryInput, CategorySuggestion, ImportBatch, ImportColumnMapping, ImportCommitInput,
+  AccueilFoyer, MonthSummary, ChatMessage, HabitSuggestion, ImportPreview, LabelSuggestion, Project, ProjectInput, Recurrence, RecurrenceInput, Transaction, TransactionDraft, WeeklyAdvice,
   TransactionInput, TxStatus, TxType, Wallet, WalletInput,
 } from "@shared/types";
 
 export const useWallets = (all = false) => useQuery({ queryKey: ["wallets", all], queryFn: () => api.get<Wallet[]>(`/api/wallets${all ? "?all=1" : ""}`) });
 export const useCategories = () => useQuery({ queryKey: ["categories"], queryFn: () => api.get<Category[]>("/api/categories") });
-export const useHome = (month: string) => useQuery({ queryKey: ["home", month], queryFn: () => api.get<HomeSummary>(`/api/home?month=${month}`) });
-export const useTransactions = (month: string | null, q: string, status?: TxStatus, categoryId?: number | null) =>
+export const useHome = (month: string) => useQuery({ queryKey: ["home", month], queryFn: () => api.get<AccueilFoyer>(`/api/home?month=${month}`) });
+/** Solde de début, mouvements et solde de fin d'un mois. */
+export const useMonthSummary = (month: string) =>
+  useQuery({ queryKey: ["home", "resume", month], queryFn: () => api.get<MonthSummary>(`/api/summary?month=${month}`), placeholderData: (prev) => prev });
+export const useTransactions = (month: string | null, q: string, status?: TxStatus, categoryId?: number | null, walletId?: number | null) =>
   useQuery({
-    queryKey: ["transactions", month ?? "all", q, status ?? "", categoryId ?? 0],
+    queryKey: ["transactions", month ?? "all", q, status ?? "", categoryId ?? 0, walletId ?? 0],
     queryFn: () =>
       api.get<Transaction[]>(
-        `/api/transactions?${status || !month ? "" : `month=${month}&`}q=${encodeURIComponent(q)}${status ? `&status=${status}` : ""}${categoryId ? `&categoryId=${categoryId}` : ""}`,
+        `/api/transactions?${status || !month ? "" : `month=${month}&`}q=${encodeURIComponent(q)}${status ? `&status=${status}` : ""}${categoryId ? `&categoryId=${categoryId}` : ""}${walletId ? `&walletId=${walletId}` : ""}`,
       ),
   });
 export interface CategoryContext {
@@ -104,7 +107,7 @@ export const useSetBudget = () => useWrite(({ categoryId, month, amount }: { cat
 export const useSaveProject = () =>
   useWrite(({ id, input }: { id?: number; input: ProjectInput }) => (id ? api.put<Project>(`/api/projects/${id}`, input) : api.post<Project>("/api/projects", input)));
 export const useDeleteProject = () => useWrite((id: number) => api.del(`/api/projects/${id}`));
-export const useContribute = () => useWrite(({ id, amount, fromWalletId }: { id: number; amount: number; fromWalletId: number }) => api.post(`/api/projects/${id}/contribute`, { amount, fromWalletId }));
+export const useContribute = () => useWrite(({ id, ...corps }: { id: number; amount: number; fromWalletId: number; cleSaisie: string }) => api.post(`/api/projects/${id}/contribute`, corps));
 
 export const useSaveSettings = () => useWrite((body: Record<string, string>) => api.put("/api/settings", body), ["settings", "aiUsage"]);
 export const useRestoreBackup = () => useWrite((data: unknown) => api.post("/api/backup.json", data));
@@ -115,7 +118,7 @@ export const useConfirmTransaction = () => useWrite((id: number) => api.post<Tra
 export const useBulkTransactions = () =>
   useWrite((body: { ids: number[]; action: "confirm" | "recategorize" | "delete"; categoryId: number | null }) =>
     api.post<{ done: number }>("/api/transactions/bulk", body));
-export const categorize = (label: string) => api.get<CategorySuggestion>(`/api/categorize?label=${encodeURIComponent(label)}`);
+export const categorize = (label: string, type: TxType) => api.get<CategorySuggestion>(`/api/categorize?type=${type}&label=${encodeURIComponent(label)}`);
 export interface EssaiModele { id: string; role: string; ok: boolean; probleme?: string; inputTokens?: number; outputTokens?: number }
 export interface AiTestResult { ok: true; essais: EssaiModele[] }
 /** Diagnostic de la clé IA : un vrai appel, pour voir l'erreur exacte. */

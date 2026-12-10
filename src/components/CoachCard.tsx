@@ -15,6 +15,18 @@ export function CoachButton() {
   );
 }
 
+/** Sur l'Accueil : le conseil de la semaine, en quelques lignes ; le détail est chez le coach. */
+export function WeeklyAdviceTeaser() {
+  const { data } = useWeeklyAdvice();
+  if (!data) return null;
+  return (
+    <Link to="/coach" className="card block space-y-1">
+      <p className="text-sm font-semibold">Conseil de la semaine</p>
+      <p className="line-clamp-3 text-sm text-slate-600 dark:text-slate-300">{data.message}</p>
+    </Link>
+  );
+}
+
 /** Dans la page du coach : le conseil de la semaine et ses constats. */
 export function WeeklyAdvicePanel() {
   const { data } = useWeeklyAdvice();

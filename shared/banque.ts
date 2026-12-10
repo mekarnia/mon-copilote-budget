@@ -16,10 +16,22 @@ interface BankRule {
   parent: string;
   /** Sous-catégorie, ou null pour rester sur la catégorie principale. */
   child: string | null;
+  /** Ne s'applique que si le foyer a créé cette sous-catégorie ; sinon, on passe à la règle suivante. */
+  siExiste?: true;
 }
 
 // L'ordre compte : la première règle qui correspond gagne, donc du plus précis au plus général.
 const RULES: BankRule[] = [
+  // Sous-catégories que le foyer a pu créer lui-même : plus précises que le découpage d'origine.
+  { kind: "expense", re: /boucherie|\bviandes?\b|\bpoulet\b|merguez|escalope/, parent: "Courses", child: "Boucherie", siExiste: true },
+  { kind: "expense", re: /poissonnerie|\bpoissons?\b/, parent: "Courses", child: "Poissonnerie", siExiste: true },
+  { kind: "expense", re: /salle de sport|fitness|musculation/, parent: "Abonnement", child: "Abonnement sport adulte", siExiste: true },
+  { kind: "expense", re: /assurance (auto|vehicule|voiture)/, parent: "Transport", child: "Assurance voiture", siExiste: true },
+  { kind: "expense", re: /pharmacie|medicaments?/, parent: "Santé", child: "Pharmacie", siExiste: true },
+  { kind: "expense", re: /dentaire|dentiste|orthodontie/, parent: "Santé", child: "Dentaire", siExiste: true },
+  { kind: "expense", re: /medecin|docteur|pediatre/, parent: "Santé", child: "Médecin", siExiste: true },
+  { kind: "expense", re: /\bcafes?\b/, parent: "Sorties et loisirs", child: "Café", siExiste: true },
+
   // Maison
   { kind: "expense", re: /loyer|credit immobilier|credit logement|immobilier/, parent: "Maison", child: "Loyer ou crédit" },
   { kind: "expense", re: /electricite|\bgaz\b|energie|\bedf\b|engie/, parent: "Maison", child: "Électricité et gaz" },
@@ -79,12 +91,25 @@ const RULES: BankRule[] = [
 ];
 
 /** Identifiant de la catégorie de l'application portant ce nom, ou de sa catégorie principale à défaut. */
-function resolve(categories: Category[], parentName: string, childName: string | null): number | null {
+function resolve(categories: Category[], parentName: string, childName: string | null, siExiste = false): number | null {
   const parent = categories.find((c) => c.parentId === null && !c.technicalKey && normalizeCategoryLabel(c.name) === normalizeCategoryLabel(parentName));
   if (!parent) return null;
   if (!childName) return parent.id;
   const child = categories.find((c) => c.parentId === parent.id && normalizeCategoryLabel(c.name) === normalizeCategoryLabel(childName));
+  if (!child && siExiste) return null;
   return child ? child.id : parent.id;
+}
+
+/**
+ * Le libellé est exactement le nom d'une sous-catégorie (« Boucherie », « Café ») :
+ * c'est elle, quelle que soit la règle apprise avant qu'elle n'existe. Un nom porté
+ * par deux sous-catégories (« Vêtements ») ne tranche pas.
+ */
+export function categorieDuNom(categories: Category[], kind: TxType, libelle: string): number | null {
+  const nom = normalizeCategoryLabel(libelle);
+  if (nom.length < 3) return null;
+  const trouvees = categories.filter((c) => c.parentId !== null && !c.technicalKey && c.kind === kind && normalizeCategoryLabel(c.name) === nom);
+  return trouvees.length === 1 ? trouvees[0].id : null;
 }
 
 /**
@@ -99,7 +124,7 @@ export function matchBankCategory(categories: Category[], kind: TxType, bankCate
     if (!t) continue;
     for (const rule of RULES) {
       if (rule.kind !== kind || !rule.re.test(t)) continue;
-      const id = resolve(categories, rule.parent, rule.child);
+      const id = resolve(categories, rule.parent, rule.child, rule.siExiste);
       if (id !== null) return id;
     }
   }

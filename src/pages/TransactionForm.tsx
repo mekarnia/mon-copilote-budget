@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useParams } from "react-router-dom";
 import {
   categorize, useCategories, useConfirmTransaction, useDeleteTransaction, useExtractReceipt, useHabits, useLabels, useParseSpeech,
   useReglagesFoyer, useRemovePhoto, useSaveTransaction, useTransaction, useTransactionContext, useUploadPhoto, useWallets,
@@ -7,7 +7,10 @@ import {
 import { Link } from "react-router-dom";
 import { monthLabel } from "@shared/dates";
 import { dicteeDisponible, ecouter, SILENCE_MS, type Ecoute } from "@/lib/speech";
-import { paiementParDefaut, portefeuillePour } from "@shared/dictee";
+import { paiementDuPortefeuille, paiementParDefaut, portefeuillePour } from "@shared/dictee";
+import { ApiError } from "@/lib/erreur";
+import { nouvelleCle } from "@/lib/reseau";
+import { PropositionEpargne } from "@/components/PropositionEpargne";
 import { MoneyInput, Field, ErrorBanner, useGoBack, Bandeau } from "@/components/ui";
 import { IconCamera, IconCard, IconCash, IconLeft, IconMic, IconPen } from "@/components/icons";
 import { CategoryPicker } from "@/components/CategoryPicker";
@@ -27,7 +30,6 @@ const TYPE_OPTIONS: { value: TxType; label: string }[] = [
 ];
 
 export function TransactionFormPage() {
-  const navigate = useNavigate();
   const goBack = useGoBack();
   const params = useParams();
   const editId = params.id ? Number(params.id) : null;
@@ -74,6 +76,11 @@ export function TransactionFormPage() {
   const insecure = typeof window !== "undefined" && !window.isSecureContext;
   const recognizerRef = useRef<Ecoute | null>(null);
   const speechAvailable = dicteeDisponible();
+  // La clé de cette saisie : appuyer deux fois, ou réessayer après une coupure, n'ajoute qu'une opération.
+  const cle = useRef(nouvelleCle());
+  const envoi = useRef(false);
+  const [enregistree, setEnregistree] = useState(false);
+  const [aEpargner, setAEpargner] = useState<{ amount: number; walletId: number } | null>(null);
   const [erreurMicro, setErreurMicro] = useState<string | null>(null);
 
   // Nouvelle dépense : espèces et portefeuille Espèces par défaut (réglage du foyer), sauf si on choisit autre chose.
@@ -119,7 +126,7 @@ export function TransactionFormPage() {
     if (d.amount) setAmount(d.amount);
     if (d.date) setDate(d.date);
     if (d.paymentMethod) choosePayment(d.paymentMethod);
-    if (d.walletId && wallets.some((w) => w.id === d.walletId)) setWalletId(d.walletId);
+    else if (d.walletId) chooseWallet(d.walletId);
     if (d.toWalletId) setToWalletId(d.toWalletId);
     if (d.categoryId && categories.some((c) => c.id === d.categoryId)) setCategoryId(d.categoryId);
     setLabel(d.label);
@@ -129,8 +136,18 @@ export function TransactionFormPage() {
   /** Espèces -> portefeuille de type espèces ; Carte -> compte courant, si ces portefeuilles existent. */
   function choosePayment(m: PaymentMethod) {
     setPaymentMethod(m);
-    const target = wallets.find((w) => (m === "cash" ? w.type === "especes" : w.type === "courant"));
+    const voulu = m === "cash" ? "especes" : "courant";
+    if (wallets.find((w) => w.id === walletId)?.type === voulu) return; // déjà le bon, quand il y en a plusieurs
+    const target = wallets.find((w) => w.type === voulu);
     if (target) setWalletId(target.id);
+  }
+
+  /** L'inverse : choisir le portefeuille règle le moyen de paiement, pour que les deux se suivent toujours. */
+  function chooseWallet(id: number) {
+    const w = wallets.find((x) => x.id === id);
+    if (!w) return;
+    setWalletId(id);
+    setPaymentMethod(paiementDuPortefeuille(w.type));
   }
 
   async function onReceipt(file: File) {
@@ -171,11 +188,12 @@ export function TransactionFormPage() {
     setTimeout(() => setLabelFocused(false), 150);
     if (categoryId !== null || type === "transfer" || label.trim().length < 2) return;
     try {
-      const s = await categorize(label);
+      const s = await categorize(label, type);
       if (s.categoryId && categories.some((c) => c.id === s.categoryId)) {
         setCategoryId(s.categoryId);
         setSuggested(s.source === "rule" ? "rule" : "ai");
-        if (s.walletId) setWalletId(s.walletId);
+        // Le paiement déjà choisi l'emporte sur le portefeuille dont la règle se souvient.
+        if (s.walletId && !paymentMethod) chooseWallet(s.walletId);
       }
     } catch {
       /* pas de suggestion */
@@ -186,16 +204,27 @@ export function TransactionFormPage() {
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
-    if (!canSave || amount === null || walletId === null) return;
-    const saved = await save.mutateAsync({
-      id: editId ?? undefined,
-      input: {
-        type, amount, date, walletId, toWalletId: type === "transfer" ? toWalletId : null, categoryId: type === "transfer" ? null : categoryId,
-        projectId: existing?.projectId ?? null, label, note, paymentMethod: type === "transfer" ? null : paymentMethod, time: time || null,
-      },
-    });
-    if (pendingPhoto) await upload.mutateAsync({ id: saved.id, file: pendingPhoto });
-    navigate(-1);
+    if (!canSave || amount === null || walletId === null || envoi.current) return;
+    envoi.current = true;
+    try {
+      const saved = await save.mutateAsync({
+        id: editId ?? undefined,
+        input: {
+          type, amount, date, walletId, toWalletId: type === "transfer" ? toWalletId : null, categoryId: type === "transfer" ? null : categoryId,
+          projectId: existing?.projectId ?? null, label, note, paymentMethod: type === "transfer" ? null : paymentMethod, time: time || null,
+          cleSaisie: editId ? undefined : cle.current,
+        },
+      });
+      setEnregistree(true);
+      if (pendingPhoto) await upload.mutateAsync({ id: saved.id, file: pendingPhoto });
+      // Un revenu arrive : c'est le bon moment pour mettre de côté, avant de dépenser.
+      if (!editId && type === "income") setAEpargner({ amount, walletId });
+      else goBack();
+    } catch {
+      /* affiché au-dessus des boutons ; la saisie reste à l'écran */
+    } finally {
+      envoi.current = false;
+    }
   }
 
   const isAdjustment = existing?.technical && existing.type !== "transfer";
@@ -276,7 +305,7 @@ export function TransactionFormPage() {
       {toVerify && (
         <div className="mb-3 flex items-center justify-between rounded-xl bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:bg-amber-950 dark:text-amber-200">
           <span>Importée du relevé, à vérifier.</span>
-          <button type="button" className="rounded-lg bg-amber-600 px-3 py-1 font-semibold text-white" onClick={async () => { await confirmTx.mutateAsync(existing!.id); navigate(-1); }}>C'est bon</button>
+          <button type="button" className="rounded-lg bg-amber-600 px-3 py-1 font-semibold text-white" onClick={async () => { try { await confirmTx.mutateAsync(existing!.id); goBack(); } catch { /* affiché plus bas */ } }}>C'est bon</button>
         </div>
       )}
       {isAdjustment && <p className="mb-3 rounded-xl bg-slate-100 px-3 py-2 text-sm text-slate-600 dark:bg-slate-800">Correction de solde automatique. Vous pouvez la supprimer si elle est erronée.</p>}
@@ -307,7 +336,7 @@ export function TransactionFormPage() {
 
         <div className="grid grid-cols-2 gap-3">
           <Field label={type === "transfer" ? "Depuis" : "Portefeuille"}>
-            <select className="input min-w-0 px-3" value={walletId ?? ""} onChange={(e) => setWalletId(Number(e.target.value))}>
+            <select className="input min-w-0 px-3" value={walletId ?? ""} onChange={(e) => chooseWallet(Number(e.target.value))}>
               {wallets.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
             </select>
           </Field>
@@ -360,8 +389,7 @@ export function TransactionFormPage() {
                     setLabel(h.label);
                     if (amount === null) setAmount(h.typicalAmount);
                     if (h.categoryId && categories.some((c) => c.id === h.categoryId)) { setCategoryId(h.categoryId); setSuggested("rule"); }
-                    if (wallets.some((w) => w.id === h.walletId)) setWalletId(h.walletId);
-                    if (h.paymentMethod) setPaymentMethod(h.paymentMethod);
+                    chooseWallet(h.walletId);
                   }}
                 >
                   {h.label} <span className="text-slate-500">· {formatCents(h.typicalAmount)}</span>
@@ -382,7 +410,7 @@ export function TransactionFormPage() {
                     <li key={s.label}>
                       <button type="button" className="w-full px-4 py-2 text-left text-sm hover:bg-slate-50 dark:hover:bg-slate-800"
                         onMouseDown={(e) => e.preventDefault()}
-                        onClick={() => { setLabel(s.label); if (s.type === type && s.categoryId) setCategoryId(s.categoryId); setWalletId(s.walletId); if (s.paymentMethod) setPaymentMethod(s.paymentMethod); setLabelFocused(false); }}>
+                        onClick={() => { setLabel(s.label); if (s.type === type && s.categoryId) setCategoryId(s.categoryId); chooseWallet(s.walletId); setLabelFocused(false); }}>
                         {s.label}
                       </button>
                     </li>
@@ -413,17 +441,24 @@ export function TransactionFormPage() {
           </div>
         )}
 
-        <ErrorBanner error={save.error || upload.error || confirmTx.error} />
+        {save.error instanceof ApiError && save.error.status === 0 ? (
+          <p className="rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700 dark:bg-red-950 dark:text-red-300">
+            Connexion perdue. Votre saisie est conservée ici : appuyez de nouveau sur « {editId ? "Enregistrer" : "Ajouter"} », elle ne sera pas enregistrée deux fois.
+          </p>
+        ) : <ErrorBanner error={save.error} />}
+        {upload.error && enregistree && <p className="text-sm">L'opération est enregistrée. Seule la photo n'est pas partie : réessayez, ou revenez en arrière.</p>}
+        <ErrorBanner error={upload.error || confirmTx.error || remove.error} />
         <div className="grid grid-cols-[1fr_2fr] gap-2">
-          <button type="button" className="btn-ghost text-lg" onClick={() => navigate(-1)}>Annuler</button>
-          <button className="btn-primary text-lg" disabled={!canSave || save.isPending || busy}>{editId ? "Enregistrer" : "Ajouter"}</button>
+          <button type="button" className="btn-ghost text-lg" onClick={goBack}>{enregistree ? "Retour" : "Annuler"}</button>
+          <button className="btn-primary text-lg" disabled={!canSave || save.isPending || upload.isPending || busy}>{save.isPending || upload.isPending ? "Envoi…" : editId ? "Enregistrer" : "Ajouter"}</button>
         </div>
         {editId && (
-          <button type="button" className="btn-danger w-full" onClick={async () => { if (confirm("Supprimer cette transaction ?")) { await remove.mutateAsync(editId); navigate(-1); } }}>
+          <button type="button" className="btn-danger w-full" onClick={async () => { if (confirm("Supprimer cette transaction ?")) { try { await remove.mutateAsync(editId); goBack(); } catch { /* affiché au-dessus */ } } }}>
             Supprimer
           </button>
         )}
       </form>
+      {aEpargner && <PropositionEpargne {...aEpargner} fini={goBack} />}
     </div>
   );
 }

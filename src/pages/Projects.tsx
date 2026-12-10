@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useContribute, useDeleteProject, useProjects, useSaveProject, useWallets } from "@/lib/queries";
 import { Money, ProgressBar, Sheet, MoneyInput, Field, ErrorBanner, Empty, Bandeau, BandeauStat } from "@/components/ui";
 import { formatCents } from "@shared/money";
+import { nouvelleCle } from "@/lib/reseau";
 import type { Project } from "@shared/types";
 
 export function ProjectsPage() {
@@ -13,6 +14,7 @@ export function ProjectsPage() {
 
   const [form, setForm] = useState<{ id?: number; name: string; target: number | null; dueDate: string; walletId: number | null } | null>(null);
   const [feeding, setFeeding] = useState<Project | null>(null);
+  const [feedCle, setFeedCle] = useState(nouvelleCle);
   const [feedAmount, setFeedAmount] = useState<number | null>(null);
   const [fromWallet, setFromWallet] = useState<number | null>(null);
 
@@ -72,7 +74,7 @@ export function ProjectsPage() {
             </p>
           )}
           {!p.done && (
-            <button className="btn-ghost w-full" onClick={() => { setFeeding(p); setFeedAmount(null); setFromWallet(wallets.find((w) => w.id !== p.walletId)?.id ?? null); }}>
+            <button className="btn-ghost w-full" onClick={() => { setFeeding(p); setFeedCle(nouvelleCle()); setFeedAmount(null); setFromWallet(wallets.find((w) => w.id !== p.walletId)?.id ?? null); }}>
               Mettre de côté
             </button>
           )}
@@ -116,7 +118,7 @@ export function ProjectsPage() {
             onSubmit={async (e) => {
               e.preventDefault();
               if (!feedAmount || !fromWallet) return;
-              await contribute.mutateAsync({ id: feeding.id, amount: feedAmount, fromWalletId: fromWallet });
+              await contribute.mutateAsync({ id: feeding.id, amount: feedAmount, fromWalletId: fromWallet, cleSaisie: feedCle });
               setFeeding(null);
             }}
           >

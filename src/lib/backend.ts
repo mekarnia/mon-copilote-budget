@@ -12,7 +12,7 @@ import { supabase } from "./supabase";
 import {
   budgetApplyInput, budgetCopyInput, budgetInput, bulkTransactionInput, categoryInput, contributeInput, importCommitInput, projectInput, recurrenceInput,
   transactionInput, walletInput,
-  type BudgetLine, type Category, type CategorySuggestion, type HabitSuggestion, type HomeSummary, type ImportBatch, type ImportColumnMapping,
+  type BudgetLine, type Category, type CategorySuggestion, type HabitSuggestion, type AccueilFoyer, type MonthSummary, type ImportBatch, type ImportColumnMapping,
   type ChatMessage, type ImportPreviewRow, type Insight, type LabelSuggestion, type Project, type TransactionDraft, type TxType,
   type UpcomingBill, type WeeklyAdvice,
   type Recurrence, type Transaction, type Wallet,
@@ -20,7 +20,7 @@ import {
 import { addDays, monthOf, nextOccurrence, shiftMonth, todayIso } from "@shared/dates";
 import { classerHabitudes, type LigneHabitude } from "@shared/habitudes";
 import { applyMapping, detectMapping, parseCsv } from "@shared/releve";
-import { matchBankCategory } from "@shared/banque";
+import { categorieDuNom, matchBankCategory } from "@shared/banque";
 import { rapprocheur, type RuleRow } from "@shared/regles";
 import { normalizeLabel } from "@shared/libelle";
 import { EXTENSION_IMAGE, typeImage } from "@shared/image";
@@ -37,13 +37,14 @@ import { lireDictee, paiementDit, paiementParDefaut, portefeuillePour } from "@s
 import { lireFluxReponse } from "./api";
 import type { z } from "zod";
 
-import { ApiError } from "./erreur";
+import { ApiError, COUPURE, estCoupure } from "./erreur";
 
 // ---------- Outils ----------
 
 /** Une erreur Supabase devient un message lisible, comme le serveur local en renvoyait. */
 function echec(e: PostgrestError | null): never | void {
   if (!e) return;
+  if (estCoupure(e)) throw new ApiError(0, COUPURE);
   if (e.code === "PGRST116") throw new ApiError(404, "Introuvable");
   if (e.code === "23503") throw new ApiError(400, "Élément lié introuvable ou appartenant à un autre foyer.");
   if (e.code === "42501") throw new ApiError(403, "Accès refusé.");
@@ -121,7 +122,8 @@ function paquets<T>(liste: T[], taille = 200): T[][] {
 let foyerEnCache: { user: string; foyer: string } | null = null;
 /** Le dossier des photos du foyer porte son identifiant. */
 async function monFoyer(): Promise<string> {
-  const { data: u } = await supabase.auth.getUser();
+  const { data: u, error: e0 } = await supabase.auth.getUser();
+  if (e0 && estCoupure(e0)) throw new ApiError(0, COUPURE);
   if (!u.user) throw new ApiError(401, "Connectez-vous pour continuer.");
   if (foyerEnCache?.user === u.user.id) return foyerEnCache.foyer;
   const { data, error } = await supabase.from("membres").select("foyer_id").eq("user_id", u.user.id).single();
@@ -147,6 +149,34 @@ async function transaction(id: number) {
     t.photoPath = lien?.signedUrl ?? null;
   }
   return t;
+}
+
+/**
+ * L'opération est déjà enregistrée : la relire ne sert qu'à l'afficher. Si le
+ * réseau coupe à ce moment-là, ce n'est pas un échec, et on ne fait pas attendre.
+ */
+async function relire(id: number, v: z.infer<typeof transactionInput>): Promise<Transaction> {
+  const lecture = transaction(id);
+  const delai = new Promise<never>((_, non) => setTimeout(() => non(new ApiError(0, COUPURE)), 4000));
+  try {
+    return await Promise.race([lecture, delai]);
+  } catch (e) {
+    lecture.catch(() => undefined);
+    if (!(e instanceof ApiError) || e.status !== 0) throw e;
+    return {
+      ...v, id, status: "confirmed", importId: null, photoPath: null, recurrenceId: null, technical: v.type === "transfer",
+      categoryName: null, walletName: "", toWalletName: null,
+    };
+  }
+}
+
+/** Crée une opération ; avec la clé de l'appareil, la renvoyer met à jour la même ligne. */
+async function creerOperation(champs: Record<string, unknown>, cle: string | undefined): Promise<number> {
+  const { data, error } = cle
+    ? await supabase.from("transactions").upsert({ ...champs, cle_saisie: cle }, { onConflict: "foyer_id,cle_saisie" }).select("id").single()
+    : await supabase.from("transactions").insert(champs).select("id").single();
+  echec(error);
+  return (data as { id: number }).id;
 }
 
 async function categories(): Promise<Category[]> {
@@ -241,7 +271,12 @@ const routes: Route[] = [
   ["GET", /^\/api\/home$/, async (_p, q) => {
     const { data, error } = await supabase.rpc("accueil", { p_mois: q.get("month") ?? todayIso().slice(0, 7), p_aujourdhui: todayIso() });
     echec(error);
-    return data as HomeSummary;
+    return data as AccueilFoyer;
+  }],
+  ["GET", /^\/api\/summary$/, async (_p, q) => {
+    const { data, error } = await supabase.rpc("resume_mois", { p_mois: q.get("month") ?? todayIso().slice(0, 7) });
+    echec(error);
+    return data as MonthSummary;
   }],
 
   // Portefeuilles
@@ -397,7 +432,7 @@ const routes: Route[] = [
     echec(e1);
     const chemin = `${await monFoyer()}/${id}-${Date.now()}.${EXTENSION_IMAGE[type]}`;
     const { error: e2 } = await supabase.storage.from(BUCKET).upload(chemin, octets, { contentType: type, upsert: false });
-    if (e2) throw new ApiError(400, e2.message);
+    if (e2) throw estCoupure(e2) ? new ApiError(0, COUPURE) : new ApiError(400, e2.message);
     const { error: e3 } = await supabase.from("transactions").update({ photo_path: chemin }).eq("id", Number(id));
     echec(e3);
     await supprimerPhotos([(avant as { photo_path: string | null }).photo_path]);
@@ -413,16 +448,14 @@ const routes: Route[] = [
   ["GET", /^\/api\/transactions\/(\d+)$/, ([id]) => transaction(Number(id))],
   ["POST", /^\/api\/transactions$/, async (_p, _q, body) => {
     const v = valider(transactionInput, body);
-    const { data, error } = await supabase.from("transactions").insert(champsTransaction(v)).select("id").single();
-    echec(error);
-    return transaction((data as { id: number }).id);
+    return relire(await creerOperation(champsTransaction(v), v.cleSaisie), v);
   }],
   ["PUT", /^\/api\/transactions\/(\d+)$/, async ([id], _q, body) => {
     const v = valider(transactionInput, body);
     // Toute modification par l'utilisateur confirme l'opération et apprend la règle.
     const { error } = await supabase.from("transactions").update({ ...champsTransaction(v), status: "confirmed" }).eq("id", Number(id));
     echec(error);
-    return transaction(Number(id));
+    return relire(Number(id), v);
   }],
   ["DELETE", /^\/api\/transactions\/(\d+)$/, async ([id]) => {
     const { data, error } = await supabase.from("transactions").delete().eq("id", Number(id)).select("id, photo_path");
@@ -513,11 +546,10 @@ const routes: Route[] = [
     const b = valider(contributeInput, body);
     const p = await projet(Number(id));
     if (b.fromWalletId === p.walletId) throw new ApiError(400, "Choisir un portefeuille source différent de celui du projet");
-    const { error } = await supabase.from("transactions").insert({
+    await creerOperation({
       type: "transfer", amount: b.amount, date: b.date ?? todayIso(), wallet_id: b.fromWalletId, to_wallet_id: p.walletId,
-      project_id: p.id, label: `Projet : ${p.name}`,
-    });
-    echec(error);
+      project_id: p.id, label: `Projet : ${p.name}`.slice(0, 120),
+    }, b.cleSaisie);
     return projet(p.id);
   }],
 
@@ -538,11 +570,18 @@ const routes: Route[] = [
     return { ok: true };
   }],
   ["GET", /^\/api\/categorize$/, async (_p, q): Promise<CategorySuggestion> => {
-    const { data, error } = await supabase.rpc("regle_pour", { p_libelle: q.get("label") ?? "" });
-    echec(error);
-    const r = (data as { category_id: number; wallet_id: number | null }[])[0];
-    if (r) return { categoryId: r.category_id, walletId: r.wallet_id, source: "rule" };
-    const [id] = await categoriserParIa([q.get("label") ?? ""]).catch(() => [null]);
+    const label = q.get("label") ?? "";
+    const type: TxType = q.get("type") === "income" ? "income" : "expense";
+    // Les mêmes règles que la dictée et l'import, pour que « Viande » tombe partout au même endroit.
+    const { cats, regles } = await referentielIa();
+    const duSens = (id: number | null) => cats.some((c) => c.id === id && c.kind === type);
+    const nomme = categorieDuNom(cats, type, label);
+    if (nomme !== null) return { categoryId: nomme, walletId: null, source: "rule" };
+    const r = regles.match(label);
+    if (r && duSens(r.categoryId)) return r;
+    const motCle = matchBankCategory(cats, type, label, "");
+    if (motCle !== null) return { categoryId: motCle, walletId: null, source: "rule" };
+    const [id] = await categoriserParIa([label]).catch(() => [null]);
     return id ? { categoryId: id, walletId: null, source: "ai" } : { categoryId: null, walletId: null, source: "none" };
   }],
 
@@ -675,7 +714,7 @@ async function listeImports(): Promise<ImportBatch[]> {
 
 const TABLES_SAUVEGARDE = ["wallets", "categories", "projects", "recurrences", "imports", "transactions", "budgets", "settings", "category_rules", "chat_messages"] as const;
 /** Colonnes propres à la version en ligne, inutiles dans un fichier de sauvegarde. */
-const COLONNES_INTERNES = ["foyer_id", "created_by", "user_id"];
+const COLONNES_INTERNES = ["foyer_id", "created_by", "user_id", "cle_saisie"];
 
 async function sauvegarde(): Promise<Record<string, unknown[]>> {
   const out: Record<string, unknown[]> = { version: [2] };

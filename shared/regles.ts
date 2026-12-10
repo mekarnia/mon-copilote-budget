@@ -35,10 +35,14 @@ export function rapprocheur(regles: RuleRow[]) {
       if (!norm) return null;
       const exact = exactes.get(norm);
       if (exact) return { categoryId: exact.category_id, walletId: exact.wallet_id, source: "rule" };
-      for (const r of rows) {
-        if (contientMots(norm, r.pattern) || contientMots(r.pattern, norm)) {
-          return { categoryId: r.category_id, walletId: r.wallet_id, source: "rule" };
-        }
+      const contenue = rows.find((r) => contientMots(norm, r.pattern));
+      if (contenue) return { categoryId: contenue.category_id, walletId: contenue.wallet_id, source: "rule" };
+      // Sens inverse : « Taj Mahal » retrouve « Restaurant Taj Mahal ». Un mot courant,
+      // lui, figure dans des règles qui se contredisent (« café venoiserie » en
+      // Boulangerie, « café ad » en Café) : on ne choisit alors rien.
+      const plusLongues = rows.filter((r) => contientMots(r.pattern, norm));
+      if (plusLongues.length && plusLongues.every((r) => r.category_id === plusLongues[0].category_id)) {
+        return { categoryId: plusLongues[0].category_id, walletId: plusLongues[0].wallet_id, source: "rule" };
       }
       return null;
     },

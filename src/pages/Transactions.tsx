@@ -1,12 +1,14 @@
 import { useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { useCategories, useToVerifyCount, useTransactions } from "@/lib/queries";
-import { Money, Empty, Bandeau } from "@/components/ui";
-import { CategoryBadge, IconCard, IconCash, IconLeft, IconRight, IconSearch, IconWarning } from "@/components/icons";
+import { useCategories, useToVerifyCount, useTransactions, useWallets } from "@/lib/queries";
+import { Money, Empty, Bandeau, BandeauStat } from "@/components/ui";
+import { CategoryBadge, IconLeft, IconRight, IconSearch, IconWarning } from "@/components/icons";
 import { currentMonth, dayLabel, monthLabel, shiftMonth } from "@shared/dates";
 import type { Transaction } from "@shared/types";
 
-function amountOf(t: Transaction) {
+function amountOf(t: Transaction, walletId: number | null) {
+  // Vu d'un portefeuille, un virement entre ou sort ; vu de l'ensemble, il ne fait que déplacer.
+  if (t.type === "transfer" && walletId) return t.toWalletId === walletId ? { cents: t.amount, cls: "text-emerald-600" } : { cents: -t.amount, cls: "" };
   if (t.type === "income") return { cents: t.amount, cls: "text-emerald-600" };
   if (t.type === "transfer") return { cents: t.amount, cls: "text-slate-500" };
   return { cents: -t.amount, cls: "" };
@@ -15,11 +17,14 @@ function amountOf(t: Transaction) {
 export function TransactionsPage() {
   const [params, setParams] = useSearchParams();
   const categoryId = params.get("categoryId") ? Number(params.get("categoryId")) : null;
+  const walletId = params.get("walletId") ? Number(params.get("walletId")) : null;
+  const { data: wallets = [] } = useWallets(true);
+  const wallet = wallets.find((w) => w.id === walletId);
   const allMonths = params.get("all") === "1";
   const [month, setMonth] = useState(params.get("month") ?? currentMonth());
   const [q, setQ] = useState("");
   const [pickedMonth, setPickedMonth] = useState<string | null>(null); // filtre de la rangée « toutes périodes »
-  const { data: fetched = [], isLoading } = useTransactions(allMonths ? null : month, q, undefined, categoryId);
+  const { data: fetched = [], isLoading } = useTransactions(allMonths ? null : month, q, undefined, categoryId, walletId);
   const availableMonths = allMonths ? [...new Set(fetched.map((t) => t.date.slice(0, 7)))].sort().reverse() : [];
   const data = allMonths && pickedMonth ? fetched.filter((t) => t.date.startsWith(pickedMonth)) : fetched;
   const { data: categories = [] } = useCategories();
@@ -29,6 +34,8 @@ export function TransactionsPage() {
 
   const groups = new Map<string, Transaction[]>();
   for (const t of data) groups.set(t.date, [...(groups.get(t.date) ?? []), t]);
+  const entre = data.reduce((s, t) => s + Math.max(0, amountOf(t, walletId).cents), 0);
+  const sorti = data.reduce((s, t) => s + Math.max(0, -amountOf(t, walletId).cents), 0);
   const spent = data.filter((t) => t.type === "expense" && !t.technical).reduce((s, t) => s + t.amount, 0);
 
   return (
@@ -45,12 +52,23 @@ export function TransactionsPage() {
         )}
         <div className="flex items-end justify-between">
           <div>
-            <p className="text-[12px] text-white/75">Sorti sur la période</p>
-            <p className="text-[27px] font-bold tabular-nums"><Money cents={spent} short /></p>
+            <p className="text-[12px] text-white/75">{walletId ? `Solde actuel · ${wallet?.name ?? ""}` : "Sorti sur la période"}</p>
+            <p className="text-[27px] font-bold tabular-nums">{walletId ? wallet && <Money cents={wallet.balance} short /> : <Money cents={spent} short />}</p>
           </div>
           <p className="pb-1 text-[12px] text-white/75">{data.length} transaction{data.length > 1 ? "s" : ""}</p>
         </div>
+        {walletId && (
+          <div className="grid grid-cols-2 gap-2">
+            <BandeauStat label={allMonths ? "Entré" : "Entré ce mois-là"} value={<Money cents={entre} short />} />
+            <BandeauStat label={allMonths ? "Sorti" : "Sorti ce mois-là"} value={<Money cents={sorti} short />} />
+          </div>
+        )}
       </Bandeau>
+      {wallet && (
+        <button className="flex min-h-11 w-full items-center gap-1 rounded-full bg-brand/10 px-3 text-left text-sm font-medium" onClick={() => setParams({})}>
+          Portefeuille {wallet.name} <span className="text-slate-500">✕ retirer</span>
+        </button>
+      )}
       {filterCat && (
         <button className="flex min-h-11 w-full items-center rounded-full bg-brand/10 px-3 text-left text-sm font-medium" onClick={() => { setParams({}); setPickedMonth(null); }}>
           {filterParent ? `${filterParent.icon ?? ""} ${filterParent.name} › ` : `${filterCat.icon ?? ""} `}{filterCat.name}
@@ -87,7 +105,7 @@ export function TransactionsPage() {
           <h2 className="mb-1 mt-2 text-sm font-semibold text-slate-500">{dayLabel(date)}</h2>
           <div className="space-y-2">
             {items.map((t) => {
-              const a = amountOf(t);
+              const a = amountOf(t, walletId);
               const parent = categories.find((c) => c.id === categories.find((x) => x.id === t.categoryId)?.parentId)?.name;
               return (
                 <Link key={t.id} to={`/transaction/${t.id}`} className="card flex h-[62px] items-center gap-3 p-0 px-3.5">
@@ -97,14 +115,12 @@ export function TransactionsPage() {
                       {t.type === "transfer" ? `${t.walletName} → ${t.toWalletName}` : t.label || t.categoryName}
                     </p>
                     <p className="flex items-center gap-1 truncate text-[12px] text-slate-500">
-                      {t.type === "transfer" ? "Virement interne" : t.categoryName ?? "Sans catégorie"}
-                      {t.paymentMethod === "cash" && <><span>·</span><IconCash size={13} /></>}
-                      {t.paymentMethod === "card" && <><span>·</span><IconCard size={13} /></>}
+                      <span className="truncate">{t.type === "transfer" ? "Virement interne" : `${t.categoryName ?? "Sans catégorie"} · ${t.walletName}`}</span>
                       {t.time && <><span>·</span><span className="tabular-nums">{t.time}</span></>}
                       {t.status === "to_verify" && <span className="rounded bg-amber-100 px-1 text-[11px] text-amber-800 dark:bg-amber-900 dark:text-amber-200">à vérifier</span>}
                     </p>
                   </div>
-                  <Money cents={a.cents} signed={t.type !== "transfer"} short className={`text-[15px] font-bold ${a.cls}`} />
+                  <Money cents={a.cents} signed={t.type !== "transfer" || walletId !== null} short className={`text-[15px] font-bold ${a.cls}`} />
                 </Link>
               );
             })}

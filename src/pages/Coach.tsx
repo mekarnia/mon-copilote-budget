@@ -65,7 +65,7 @@ export function CoachPage() {
             {" "}<Link to="/reglages/sauvegarde" className="inline-flex h-11 items-center font-semibold underline">L'ajouter dans Réglages</Link>. Tout le reste de l'application fonctionne sans.
           </div>
         )}
-        {messages.length === 0 && <WeeklyAdvicePanel />}
+        <WeeklyAdvicePanel />
         {messages.length === 0 && (
           <div className="space-y-3">
             <p className="text-sm text-slate-500">Posez une question sur vos propres chiffres. Réponse en trois phrases, avec un montant. Le coach se souvient de vos échanges précédents.</p>
