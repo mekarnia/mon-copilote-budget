@@ -32,7 +32,7 @@ import * as importer from "./services/importer.js";
 import * as coach from "./services/coach.js";
 import { suggestHabits } from "./services/habits.js";
 import { stats } from "./services/stats.js";
-import { periodStats, PERIOD_KEYS, type PeriodKey } from "./services/periods.js";
+import { customRange, periodStats, PERIOD_KEYS, type PeriodInput, type PresetKey } from "./services/periods.js";
 import { computeInsights } from "./services/insights.js";
 
 export interface AppOptions {
@@ -405,13 +405,22 @@ export function createApp({ db, uploadsDir, distDir }: AppOptions) {
 
   // Suivi
   api.get("/stats", (c) => c.json(stats(db, c.req.query("month") || currentMonth())));
-  const periodOf = (v: string | undefined): PeriodKey => (PERIOD_KEYS.includes(v as PeriodKey) ? (v as PeriodKey) : "1m");
+  // period=7d|1m|6m|1y, ou period=custom&from=AAAA-MM-JJ&to=AAAA-MM-JJ pour une période libre.
+  const periodOf = (q: (k: string) => string | undefined): PeriodInput => {
+    const v = q("period");
+    if (v === "custom") {
+      const r = customRange(q("from"), q("to"));
+      if (!r) throw new HttpError(400, "Dates de période invalides.");
+      return r;
+    }
+    return PERIOD_KEYS.includes(v as PresetKey) ? (v as PresetKey) : "1m";
+  };
   api.get("/stats/period", (c) => {
     const type = c.req.query("type") === "income" ? "income" : "expense";
-    return c.json(periodStats(db, type, periodOf(c.req.query("period"))));
+    return c.json(periodStats(db, type, periodOf((k) => c.req.query(k))));
   });
-  api.get("/stats/avoidable", (c) => c.json(coach.avoidableStats(db, periodOf(c.req.query("period")))));
-  api.get("/stats/avoidable/goal", async (c) => c.json({ goal: await coach.avoidableAiGoal(db, periodOf(c.req.query("period"))) }));
+  api.get("/stats/avoidable", (c) => c.json(coach.avoidableStats(db, periodOf((k) => c.req.query(k)))));
+  api.get("/stats/avoidable/goal", async (c) => c.json({ goal: await coach.avoidableAiGoal(db, periodOf((k) => c.req.query(k))) }));
   api.put("/categories/:id/avoidable", async (c) => {
     const body = (await c.req.json()) as { avoidable?: boolean };
     const r = categories.setAvoidable(db, id(c.req.param("id")), body.avoidable === true);

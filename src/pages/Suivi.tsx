@@ -5,7 +5,7 @@ import { api } from "@/lib/api";
 import { PageHeader, Segmented } from "@/components/ui";
 import { CategoryBadge, categoryLook } from "@/components/icons";
 import { formatCents } from "@shared/money";
-import { monthLabel } from "@shared/dates";
+import { monthLabel, todayIso } from "@shared/dates";
 
 export const VIEWS = [
   { key: "depenses", label: "Dépenses", icon: "📉" },
@@ -13,10 +13,27 @@ export const VIEWS = [
   { key: "evitables", label: "Évitables", icon: "✂️" },
 ] as const;
 type ViewKey = (typeof VIEWS)[number]["key"];
-export type PeriodKey = "7d" | "1m" | "6m" | "1y";
+export type PeriodKey = "7d" | "1m" | "6m" | "1y" | "custom";
 export const PERIODS: { value: PeriodKey; label: string }[] = [
-  { value: "7d", label: "7 J" }, { value: "1m", label: "1 M" }, { value: "6m", label: "6 M" }, { value: "1y", label: "1 A" },
+  { value: "7d", label: "7 J" }, { value: "1m", label: "1 M" }, { value: "6m", label: "6 M" }, { value: "1y", label: "1 A" }, { value: "custom", label: "Dates" },
 ];
+
+/** Période affichée : prédéfinie, ou libre entre deux dates (du / au). */
+export interface PeriodSel { period: PeriodKey; from: string; to: string }
+const ISO = /^\d{4}-\d{2}-\d{2}$/;
+/** Lit la période depuis l'URL (?p=…&du=…&au=…). Par défaut, la période libre va du 1er du mois à aujourd'hui. */
+export function readPeriod(params: URLSearchParams): PeriodSel {
+  const period = (PERIODS.some((p) => p.value === params.get("p")) ? params.get("p") : "1m") as PeriodKey;
+  const today = todayIso();
+  const du = params.get("du") ?? "", au = params.get("au") ?? "";
+  return { period, from: ISO.test(du) ? du : `${today.slice(0, 7)}-01`, to: ISO.test(au) ? au : today };
+}
+/** Paramètres pour l'API (/api/stats/…). */
+export const apiPeriod = (s: PeriodSel) => (s.period === "custom" ? `period=custom&from=${s.from}&to=${s.to}` : `period=${s.period}`);
+/** Paramètres pour l'URL de la page. */
+export const urlPeriod = (s: PeriodSel) => (s.period === "custom" ? `p=custom&du=${s.from}&au=${s.to}` : `p=${s.period}`);
+const urlPeriodObj = (s: PeriodSel): Record<string, string> => (s.period === "custom" ? { p: "custom", du: s.from, au: s.to } : { p: s.period });
+const periodKeyOf = (s: PeriodSel) => (s.period === "custom" ? [s.period, s.from, s.to] : [s.period]);
 
 interface Point { label: string; date: string; value: number; cumulative: number }
 interface Cat { categoryId: number; name: string; icon: string | null; total: number; share: number }
@@ -33,8 +50,10 @@ const pct = (v: number | null) => (v === null ? null : `${v > 0 ? "+" : ""}${Mat
 export function SuiviPage() {
   const [params, setParams] = useSearchParams();
   const view = (VIEWS.some((v) => v.key === params.get("vue")) ? params.get("vue") : "depenses") as ViewKey;
-  const period = (PERIODS.some((p) => p.value === params.get("p")) ? params.get("p") : "1m") as PeriodKey;
-  const set = (patch: Record<string, string>) => setParams({ vue: view, p: period, ...patch });
+  const sel = readPeriod(params);
+  const set = (patch: Record<string, string>) => setParams({ vue: view, ...urlPeriodObj(sel), ...patch });
+  // Une seule période pour toute la page : changer de vue la conserve, et chaque bloc se met à jour.
+  const onSel = (next: PeriodSel) => setParams({ vue: view, ...urlPeriodObj(next) });
 
   return (
     <div className="space-y-4">
@@ -44,16 +63,17 @@ export function SuiviPage() {
           <button key={v.key} className={`flex h-11 shrink-0 items-center rounded-full px-4 text-sm font-medium ${view === v.key ? "bg-brand text-white" : "bg-slate-100 dark:bg-slate-800"}`} onClick={() => set({ vue: v.key })}>{v.label}</button>
         ))}
       </div>
-      {view === "depenses" && <PeriodIndicator type="expense" period={period} onPeriod={(p) => set({ p })} />}
-      {view === "revenus" && <PeriodIndicator type="income" period={period} onPeriod={(p) => set({ p })} />}
-      {view === "evitables" && <AvoidableIndicator period={period} onPeriod={(p) => set({ p })} />}
+      {view === "depenses" && <PeriodIndicator type="expense" sel={sel} onSel={onSel} />}
+      {view === "revenus" && <PeriodIndicator type="income" sel={sel} onSel={onSel} />}
+      {view === "evitables" && <AvoidableIndicator sel={sel} onSel={onSel} />}
     </div>
   );
 }
 
 /* ---------- Dépenses (courbe cumulée) et Revenus (barres) ---------- */
-function PeriodIndicator({ type, period, onPeriod }: { type: "expense" | "income"; period: PeriodKey; onPeriod: (p: PeriodKey) => void }) {
-  const { data } = useQuery({ queryKey: ["periodStats", type, period], queryFn: () => api.get<PeriodStats>(`/api/stats/period?type=${type}&period=${period}`), placeholderData: (prev) => prev });
+function PeriodIndicator({ type, sel, onSel }: { type: "expense" | "income"; sel: PeriodSel; onSel: (s: PeriodSel) => void }) {
+  const { data, error } = useQuery({ queryKey: ["periodStats", type, ...periodKeyOf(sel)], queryFn: () => api.get<PeriodStats>(`/api/stats/period?type=${type}&${apiPeriod(sel)}`), placeholderData: (prev) => prev });
+  if (error) return <p className="rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700">{(error as Error).message}</p>;
   if (!data) return <p className="text-slate-500">Chargement…</p>;
   const isExpense = type === "expense";
   const delta = pct(data.deltaPct);
@@ -65,7 +85,7 @@ function PeriodIndicator({ type, period, onPeriod }: { type: "expense" | "income
           <h2 className="font-semibold">{isExpense ? "Rythme des dépenses" : "Suivi des revenus"}</h2>
           <p className="text-xs text-slate-500">{rangeLabel(data.range)}</p>
         </div>
-        <Segmented value={period} onChange={onPeriod} options={PERIODS} />
+        <PeriodPicker sel={sel} onSel={onSel} />
         <div>
           <p className="text-3xl font-bold tabular-nums whitespace-nowrap">{formatCents(data.total)}</p>
           <p className="text-sm text-slate-500">
@@ -75,16 +95,16 @@ function PeriodIndicator({ type, period, onPeriod }: { type: "expense" | "income
         </div>
         {isExpense ? <CumulativeCurve points={data.points} previous={data.previousPoints} /> : <Bars points={data.points} color="fill-[#1baf7a] dark:fill-[#199e70]" />}
       </div>
-      <CategoryList cats={data.byCategory} type={type} period={period} />
+      <CategoryList cats={data.byCategory} type={type} sel={sel} />
     </div>
   );
 }
 
 /* ---------- Dépenses évitables ---------- */
-function AvoidableIndicator({ period, onPeriod }: { period: PeriodKey; onPeriod: (p: PeriodKey) => void }) {
-  const { data, error } = useQuery({ queryKey: ["avoidable", period], queryFn: () => api.get<AvoidableStats>(`/api/stats/avoidable?period=${period}`), placeholderData: (prev) => prev });
+function AvoidableIndicator({ sel, onSel }: { sel: PeriodSel; onSel: (s: PeriodSel) => void }) {
+  const { data, error } = useQuery({ queryKey: ["avoidable", ...periodKeyOf(sel)], queryFn: () => api.get<AvoidableStats>(`/api/stats/avoidable?${apiPeriod(sel)}`), placeholderData: (prev) => prev });
   // L'objectif rédigé arrive séparément : les chiffres n'attendent pas l'IA.
-  const aiGoal = useQuery({ queryKey: ["avoidableGoal", period, data?.total], queryFn: () => api.get<{ goal: Goal | null }>(`/api/stats/avoidable/goal?period=${period}`), enabled: !!data && !!data.goal, staleTime: 5 * 60_000 });
+  const aiGoal = useQuery({ queryKey: ["avoidableGoal", ...periodKeyOf(sel), data?.total], queryFn: () => api.get<{ goal: Goal | null }>(`/api/stats/avoidable/goal?${apiPeriod(sel)}`), enabled: !!data && !!data.goal, staleTime: 5 * 60_000 });
   if (error) return <p className="rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700">{(error as Error).message}</p>;
   if (!data) return <p className="text-slate-500">Chargement…</p>;
   const goal = aiGoal.data?.goal ?? data.goal;
@@ -96,7 +116,7 @@ function AvoidableIndicator({ period, onPeriod }: { period: PeriodKey; onPeriod:
           <h2 className="font-semibold">Dépenses évitables</h2>
           <p className="text-xs text-slate-500">{data.byCategory.length ? data.byCategory.map((c) => c.name).join(", ") + " · " : ""}{rangeLabel(data.range)}</p>
         </div>
-        <Segmented value={period} onChange={onPeriod} options={PERIODS} />
+        <PeriodPicker sel={sel} onSel={onSel} />
         <div>
           <p className="text-3xl font-bold tabular-nums whitespace-nowrap">{formatCents(data.total)}</p>
           <p className="text-sm text-slate-500">
@@ -124,21 +144,49 @@ function AvoidableIndicator({ period, onPeriod }: { period: PeriodKey; onPeriod:
           </div>
         )}
       </div>
-      <CategoryList cats={data.byCategory} type="expense" period={period} />
+      <CategoryList cats={data.byCategory} type="expense" sel={sel} />
       <p className="text-xs text-slate-500">Les catégories comptées comme évitables se choisissent dans <Link to="/reglages/categories" className="font-semibold text-brand">Réglages → Catégories</Link>.</p>
     </div>
   );
 }
 
 /* ---------- Composants ---------- */
-function CategoryList({ cats, type, period }: { cats: Cat[]; type: "expense" | "income"; period: PeriodKey }) {
+/** Choix de la période : boutons 7 J / 1 M / 6 M / 1 A / Dates, et deux champs « du / au » pour « Dates ». */
+function PeriodPicker({ sel, onSel }: { sel: PeriodSel; onSel: (s: PeriodSel) => void }) {
+  const setDate = (k: "from" | "to", v: string) => {
+    if (!ISO.test(v)) return; // champ vidé ou date incomplète : on garde la période affichée
+    const next = { ...sel, [k]: v };
+    // Si « du » passe après « au » (ou l'inverse), on recale l'autre borne.
+    if (next.from > next.to) { if (k === "from") next.to = v; else next.from = v; }
+    onSel(next);
+  };
+  return (
+    <div className="space-y-2">
+      <Segmented value={sel.period} onChange={(p) => onSel({ ...sel, period: p })} options={PERIODS} />
+      {sel.period === "custom" && (
+        <div className="grid grid-cols-2 gap-2">
+          <label className="space-y-1 text-xs text-slate-500">
+            <span>Du</span>
+            <input type="date" className="input h-11 w-full" value={sel.from} max={sel.to} onChange={(e) => setDate("from", e.target.value)} />
+          </label>
+          <label className="space-y-1 text-xs text-slate-500">
+            <span>Au</span>
+            <input type="date" className="input h-11 w-full" value={sel.to} min={sel.from} onChange={(e) => setDate("to", e.target.value)} />
+          </label>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function CategoryList({ cats, type, sel }: { cats: Cat[]; type: "expense" | "income"; sel: PeriodSel }) {
   const max = Math.max(1, ...cats.map((c) => c.total));
   return (
     <div className="card space-y-3">
       <h2 className="font-semibold">Par catégorie sur la période</h2>
       {cats.length === 0 && <p className="text-sm text-slate-500">Rien sur cette période.</p>}
       {cats.map((c) => (
-        <Link key={c.categoryId} to={`/suivi/categorie/${c.categoryId}?type=${type}&p=${period}`} className="flex h-[58px] items-center gap-3">
+        <Link key={c.categoryId} to={`/suivi/categorie/${c.categoryId}?type=${type}&${urlPeriod(sel)}`} className="flex h-[58px] items-center gap-3">
           <CategoryBadge name={c.name} size={34} />
           <div className="min-w-0 flex-1 space-y-1.5">
             <p className="truncate text-[15px] font-semibold">{c.name}</p>
@@ -177,7 +225,7 @@ function CumulativeCurve({ points, previous }: { points: Point[]; previous: Poin
   return (
     <div className="space-y-1">
       <div className="h-5 text-xs text-slate-600 dark:text-slate-300">
-        {sel ? <>{sel.label.length === 7 ? monthLabel(sel.label) : frDate(sel.date)} : <b>{formatCents(sel.cumulative)}</b> cumulés{sel.value > 0 && ` (+${formatCents(sel.value)})`}</> : <span className="text-slate-400">Cumul de la période, le mois précédent en pointillé.</span>}
+        {sel ? <>{sel.label.length === 7 ? monthLabel(sel.label) : frDate(sel.date)} : <b>{formatCents(sel.cumulative)}</b> cumulés{sel.value > 0 && ` (+${formatCents(sel.value)})`}</> : <span className="text-slate-400">Cumul de la période, la période précédente en pointillé.</span>}
       </div>
       <svg viewBox={`0 0 ${W} ${H}`} className="w-full" role="img" aria-label="Dépenses cumulées" onMouseLeave={() => setHover(null)}>
         <line x1={0} x2={W} y1={y(0)} y2={y(0)} className="stroke-slate-300 dark:stroke-slate-600" strokeWidth={1} />
