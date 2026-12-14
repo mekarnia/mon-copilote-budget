@@ -10,8 +10,10 @@ import { formatCents } from "./money.js";
 
 export type PeriodKey = "7d" | "1m" | "6m" | "1y";
 export const PERIOD_KEYS: PeriodKey[] = ["7d", "1m", "6m", "1y"];
+/** Une période prédéfinie, ou un intervalle libre choisi par l'utilisateur (bornes incluses). */
+export type PeriodSpec = PeriodKey | { from: string; to: string };
 
-export interface PeriodRange { key: PeriodKey; from: string; to: string; prevFrom: string; prevTo: string; granularity: "day" | "month"; days: number }
+export interface PeriodRange { key: PeriodKey | "custom"; from: string; to: string; prevFrom: string; prevTo: string; granularity: "day" | "month"; days: number }
 export interface PeriodPoint { label: string; date: string; value: number; cumulative: number }
 export interface PeriodCategory { categoryId: number; name: string; icon: string | null; total: number; share: number }
 export interface PeriodStats {
@@ -57,8 +59,44 @@ export interface Stats {
 export interface LigneJour { date: string; type: "expense" | "income"; category_id: number; total: number }
 export interface CategorieSuivi { id: number; name: string; icon: string | null; parent_id: number | null; kind: string; sort: number; avoidable: boolean }
 
+const isIsoDate = (v: string | null | undefined): v is string =>
+  !!v && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(v)) && new Date(v).toISOString().slice(0, 10) === v;
+/** Au-delà, un graphique par jour devient illisible : on passe au mois. */
+const MAX_JOURS_PAR_JOUR = 62;
+/** Garde-fou : dix ans couvrent tout l'historique d'un budget familial. */
+const MAX_JOURS_LIBRES = 3660;
+const joursEntre = (from: string, to: string) => Math.round((Date.parse(to) - Date.parse(from)) / 86400000) + 1;
+
+/** Lit la période d'une requête : `from`/`to` valides l'emportent, sinon `period`, sinon 1 mois. */
+export function periodSpecOf(q: { period?: string | null; from?: string | null; to?: string | null }): PeriodSpec {
+  if (isIsoDate(q.from) && isIsoDate(q.to)) {
+    let [from, to] = q.from <= q.to ? [q.from, q.to] : [q.to, q.from];
+    if (joursEntre(from, to) > MAX_JOURS_LIBRES) from = addDays(to, -(MAX_JOURS_LIBRES - 1));
+    return { from, to };
+  }
+  return PERIOD_KEYS.includes(q.period as PeriodKey) ? (q.period as PeriodKey) : "1m";
+}
+
+/** Clé courte et stable d'une période, pour les caches. */
+export function periodSpecKey(spec: PeriodSpec): string {
+  return typeof spec === "string" ? spec : `${spec.from}_${spec.to}`;
+}
+
+/** Paramètres d'adresse d'une période, pour rappeler l'API. */
+export function periodSpecQuery(spec: PeriodSpec): string {
+  return typeof spec === "string" ? `period=${spec}` : `from=${spec.from}&to=${spec.to}`;
+}
+
+/** Intervalle libre : la période précédente a la même durée et finit la veille du début. */
+export function customRange(from: string, to: string): PeriodRange {
+  const days = joursEntre(from, to);
+  return { key: "custom", from, to, prevFrom: addDays(from, -days), prevTo: addDays(from, -1), granularity: days <= MAX_JOURS_PAR_JOUR ? "day" : "month", days };
+}
+
 /** Bornes de la période et de la période précédente de même longueur. */
-export function periodRange(key: PeriodKey, today = todayIso()): PeriodRange {
+export function periodRange(spec: PeriodSpec, today = todayIso()): PeriodRange {
+  if (typeof spec === "object") return customRange(spec.from, spec.to);
+  const key = spec;
   if (key === "7d" || key === "1m") {
     const len = key === "7d" ? 7 : 30;
     const from = addDays(today, -(len - 1));
@@ -115,7 +153,7 @@ function buildPoints(byDay: Map<string, number>, from: string, to: string, granu
 }
 
 export function calculerPeriode(
-  lignes: LigneJour[], categories: CategorieSuivi[], type: "expense" | "income", key: PeriodKey, today = todayIso(), ids?: number[],
+  lignes: LigneJour[], categories: CategorieSuivi[], type: "expense" | "income", key: PeriodSpec, today = todayIso(), ids?: number[],
 ): PeriodStats {
   const cats = new Map(categories.map((c) => [c.id, c]));
   const range = periodRange(key, today);
@@ -145,7 +183,7 @@ export function calculerPeriode(
 }
 
 export function calculerEvitables(
-  lignes: LigneJour[], categories: CategorieSuivi[], key: PeriodKey, today: string, projectName: string | null, topLabels: AvoidableStats["topLabels"],
+  lignes: LigneJour[], categories: CategorieSuivi[], key: PeriodSpec, today: string, projectName: string | null, topLabels: AvoidableStats["topLabels"],
 ): AvoidableStats {
   const ids = categories.filter((c) => c.avoidable).map((c) => c.id);
   const all = calculerPeriode(lignes, categories, "expense", key, today);

@@ -25,8 +25,8 @@ import { rapprocheur, type RuleRow } from "@shared/regles";
 import { normalizeLabel } from "@shared/libelle";
 import { EXTENSION_IMAGE, typeImage } from "@shared/image";
 import {
-  bornesLecture, calculerEvitables, calculerPeriode, calculerStats, periodRange, PERIOD_KEYS,
-  type AvoidableGoal, type CategorieSuivi, type LigneJour, type PeriodKey,
+  bornesLecture, calculerEvitables, calculerPeriode, calculerStats, periodRange, periodSpecKey, periodSpecOf, periodSpecQuery,
+  type AvoidableGoal, type CategorieSuivi, type LigneJour, type PeriodSpec,
 } from "@shared/suivi";
 import {
   briefing, calculerConstats, catalogue, debutDonnees, suggererBudgets, templateMessage,
@@ -614,7 +614,8 @@ const routes: Route[] = [
 
 // ---------- Étape 2 : suivi, import de relevé, sauvegarde ----------
 
-const periode = (v: string | null): PeriodKey => (PERIOD_KEYS.includes(v as PeriodKey) ? (v as PeriodKey) : "1m");
+/** `period=7d|1m|6m|1y`, ou `from=AAAA-MM-JJ&to=AAAA-MM-JJ` pour des dates libres. */
+const periode = (q: URLSearchParams): PeriodSpec => periodSpecOf({ period: q.get("period"), from: q.get("from"), to: q.get("to") });
 
 async function categoriesSuivi(): Promise<CategorieSuivi[]> {
   return (await categories()).map((c) => ({ id: c.id, name: c.name, icon: c.icon, parent_id: c.parentId, kind: c.kind, sort: c.sort, avoidable: c.avoidable }));
@@ -736,16 +737,18 @@ function routesEtape2(): Route[] {
     // Suivi
     ["GET", /^\/api\/stats\/period$/, async (_p, q) => {
       const type = q.get("type") === "income" ? "income" : "expense";
-      const key = periode(q.get("period"));
+      const key = periode(q);
       const r = periodRange(key, todayIso());
       const [lignes, cats] = await Promise.all([lignesJour(r.prevFrom, r.to), categoriesSuivi()]);
       return calculerPeriode(lignes, cats, type, key, todayIso());
     }],
     ["GET", /^\/api\/stats\/avoidable$/, async (_p, q) => {
-      const key = periode(q.get("period"));
+      const key = periode(q);
       const today = todayIso();
       const r = periodRange(key, today);
-      const { from, to } = bornesLecture(today);
+      // Des dates libres peuvent sortir de l'année lue d'habitude : on élargit la lecture.
+      const b = bornesLecture(today);
+      const from = r.prevFrom < b.from ? r.prevFrom : b.from, to = r.to > b.to ? r.to : b.to;
       const [lignes, cats, projetsEnCours, { data: top, error }] = await Promise.all([
         lignesJour(from, to), categoriesSuivi(), projets(),
         supabase.rpc("libelles_evitables", { p_du: r.from, p_au: r.to }),
@@ -755,7 +758,7 @@ function routesEtape2(): Route[] {
         .map((x) => ({ label: x.label, count: Number(x.count), total: x.total, categoryName: x.category_name }));
       return calculerEvitables(lignes, cats, key, today, projetsEnCours.find((p) => !p.done)?.name ?? null, topLabels);
     }],
-    ["GET", /^\/api\/stats\/avoidable\/goal$/, async (_p, q) => ({ goal: await objectifIa(periode(q.get("period"))) })],
+    ["GET", /^\/api\/stats\/avoidable\/goal$/, async (_p, q) => ({ goal: await objectifIa(periode(q)) })],
     ["GET", /^\/api\/stats$/, async (_p, q) => {
       const month = q.get("month") ?? todayIso().slice(0, 7);
       const [lignes, cats] = await Promise.all([lignesJour(`${shiftMonth(month, -11)}-01`, addDays(`${shiftMonth(month, 1)}-01`, -1)), categoriesSuivi()]);
@@ -1089,22 +1092,25 @@ async function budgetsSuggeres(month: string): Promise<{ items: BudgetSuggestion
   }
 }
 
-async function objectifIa(period: PeriodKey): Promise<AvoidableGoal | null> {
+async function objectifIa(period: PeriodSpec): Promise<AvoidableGoal | null> {
   const today = todayIso();
-  const stats = await appeler<ReturnType<typeof calculerEvitables>>("GET", `/api/stats/avoidable?period=${period}`);
+  const stats = await appeler<ReturnType<typeof calculerEvitables>>("GET", `/api/stats/avoidable?${periodSpecQuery(period)}`);
   if (!stats.goal || stats.total <= 0) return null;
-  const cle = `goal:${period}`;
+  // Un seul emplacement pour les dates libres : le cache ne grossit pas à chaque intervalle essayé.
+  const spec = periodSpecKey(period);
+  const cle = typeof period === "string" ? `goal:${period}` : "goal:custom";
   const cache = await reglage(cle);
   if (cache) {
-    const c = JSON.parse(cache) as { date: string; total: number; goal: AvoidableGoal };
-    if (c.date === today && c.total === stats.total) return c.goal;
+    const c = JSON.parse(cache) as { date: string; total: number; goal: AvoidableGoal; spec?: string };
+    if (c.date === today && c.total === stats.total && (c.spec ?? spec) === spec) return c.goal;
   }
   const calcule = stats.goal;
   let goal: AvoidableGoal = calcule;
   try {
     const p = await ia<{ target_da: number; reason: string; actions: string[] }>("objectif", {
       donnees: {
-        period, total_da: stats.total / 100, previous_total_da: stats.previousTotal / 100, share_of_all_expenses: Math.round(stats.shareOfExpenses * 100),
+        // La fonction IA attend un code court : « 45j » pour 45 jours choisis à la main.
+        period: typeof period === "string" ? period : `${Math.min(999, stats.range.days)}j`, total_da: stats.total / 100, previous_total_da: stats.previousTotal / 100, share_of_all_expenses: Math.round(stats.shareOfExpenses * 100),
         computed_target_da: calcule.target / 100, project: calcule.projectName,
         by_category: stats.byCategory.map((c) => ({ name: c.name, total_da: c.total / 100, share: Math.round(c.share * 100) })),
         frequent_labels: stats.topLabels.map((l) => ({ label: l.label, count: l.count, total_da: l.total / 100, category: l.categoryName ?? "" })),
@@ -1121,7 +1127,7 @@ async function objectifIa(period: PeriodKey): Promise<AvoidableGoal | null> {
   } catch {
     /* clé absente, refusée ou trop lente : objectif calculé */
   }
-  await supabase.from("settings").upsert({ key: cle, value: JSON.stringify({ date: today, total: stats.total, goal }) }, { onConflict: "foyer_id,key" });
+  await supabase.from("settings").upsert({ key: cle, value: JSON.stringify({ date: today, total: stats.total, goal, spec }) }, { onConflict: "foyer_id,key" });
   return goal;
 }
 
