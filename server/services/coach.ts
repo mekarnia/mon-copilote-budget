@@ -7,7 +7,7 @@ import { financialBriefing } from "./briefing.js";
 import { mesurer } from "./aiUsage.js";
 import { DONNEES_NON_FIABLES, texteSur } from "./securite.js";
 import { suggestBudgets, type BudgetSuggestion } from "./budgets.js";
-import { avoidableStats, type AvoidableGoal, type PeriodKey } from "./periods.js";
+import { avoidableStats, periodSpecKey, type AvoidableGoal, type PeriodSpec } from "./periods.js";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { z } from "zod";
 
@@ -261,14 +261,16 @@ const goalSchema = z.object({
 });
 
 /** Objectif rédigé par l'IA pour les dépenses évitables ; renvoie l'objectif calculé si pas de clé ou en cas d'échec. Cache par jour et par montant. */
-export async function avoidableAiGoal(db: DB, period: PeriodKey, today = todayIso()): Promise<AvoidableGoal | null> {
+export async function avoidableAiGoal(db: DB, period: PeriodSpec, today = todayIso()): Promise<AvoidableGoal | null> {
   const stats = avoidableStats(db, period, today);
   if (!stats.goal || stats.total <= 0) return null;
-  const cacheKey = `goal:${period}`;
+  // Un seul emplacement pour les dates libres : le cache ne grossit pas à chaque intervalle essayé.
+  const spec = periodSpecKey(period);
+  const cacheKey = typeof period === "string" ? `goal:${period}` : "goal:custom";
   const cached = db.prepare("SELECT value FROM settings WHERE key = ?").get(cacheKey) as { value: string } | undefined;
   if (cached) {
-    const c = JSON.parse(cached.value) as { date: string; total: number; goal: AvoidableGoal };
-    if (c.date === today && c.total === stats.total) return c.goal;
+    const c = JSON.parse(cached.value) as { date: string; total: number; goal: AvoidableGoal; spec?: string };
+    if (c.date === today && c.total === stats.total && (c.spec ?? spec) === spec) return c.goal;
   }
   const calcule: AvoidableGoal = stats.goal;
   let goal: AvoidableGoal = calcule;
@@ -282,7 +284,7 @@ export async function avoidableAiGoal(db: DB, period: PeriodKey, today = todayIs
       messages: [{
         role: "user",
         content: JSON.stringify({
-          period, total_da: stats.total / 100, previous_total_da: stats.previousTotal / 100, share_of_all_expenses: Math.round(stats.shareOfExpenses * 100),
+          period: typeof period === "string" ? period : { from: stats.range.from, to: stats.range.to, days: stats.range.days }, total_da: stats.total / 100, previous_total_da: stats.previousTotal / 100, share_of_all_expenses: Math.round(stats.shareOfExpenses * 100),
           computed_target_da: calcule.target / 100, project: calcule.projectName,
           by_category: stats.byCategory.map((c) => ({ name: texteSur(c.name, 40), total_da: c.total / 100, share: Math.round(c.share * 100) })),
           // Ces libellés viennent des relevés de banque, donc des commerçants :
@@ -303,7 +305,7 @@ export async function avoidableAiGoal(db: DB, period: PeriodKey, today = todayIs
   } catch {
     /* clé absente, refusée ou trop lente : objectif calculé */
   }
-  db.prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(cacheKey, JSON.stringify({ date: today, total: stats.total, goal }));
+  db.prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(cacheKey, JSON.stringify({ date: today, total: stats.total, goal, spec }));
   return goal;
 }
 

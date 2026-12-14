@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { memDb, catId, walletId } from "./helpers.js";
 import { createTransaction } from "../server/services/transactions.js";
-import { avoidableStats, periodRange, periodStats } from "../server/services/periods.js";
+import { avoidableStats, periodRange, periodSpecOf, periodStats } from "../server/services/periods.js";
 
 const TODAY = "2026-09-12";
 function exp(db: ReturnType<typeof memDb>, amount: number, date: string, cat: string) {
@@ -57,5 +57,30 @@ describe("périodes", () => {
     expect(a.goal?.saving).toBe(140000);
     expect(a.goal?.generatedBy).toBe("template");
     expect(a.goal?.actions.length).toBeGreaterThan(0);
+  });
+
+  it("accepte des dates libres, en jours puis en mois au-delà de deux mois", () => {
+    expect(periodRange({ from: "2026-09-01", to: "2026-09-10" })).toMatchObject({ key: "custom", from: "2026-09-01", to: "2026-09-10", prevFrom: "2026-08-22", prevTo: "2026-08-31", granularity: "day", days: 10 });
+    expect(periodRange({ from: "2026-01-01", to: "2026-06-30" })).toMatchObject({ granularity: "month", days: 181, prevTo: "2025-12-31" });
+  });
+
+  it("lit les dates de la requête et retombe sur un mois si elles sont invalides", () => {
+    expect(periodSpecOf({ from: "2026-09-10", to: "2026-09-01" })).toEqual({ from: "2026-09-01", to: "2026-09-10" });
+    expect(periodSpecOf({ from: "2026-02-31", to: "2026-03-05", period: "7d" })).toBe("7d");
+    expect(periodSpecOf({ from: "nimporte", to: "quoi" })).toBe("1m");
+    expect(periodSpecOf({ period: "6m" })).toBe("6m");
+  });
+
+  it("tous les blocs suivent l'intervalle choisi", () => {
+    const db = memDb();
+    exp(db, 1000, "2026-09-02", "Supermarché"); exp(db, 2000, "2026-09-05", "Restaurant"); exp(db, 700, "2026-08-25", "Supermarché"); exp(db, 9999, "2026-09-11", "Supermarché");
+    const s = periodStats(db, "expense", { from: "2026-09-01", to: "2026-09-10" }, TODAY);
+    expect(s.total).toBe(3000);
+    expect(s.points).toHaveLength(10);
+    expect(s.previousTotal).toBe(700);
+    expect(s.byCategory.reduce((t, c) => t + c.total, 0)).toBe(3000);
+    const a = avoidableStats(db, { from: "2026-09-01", to: "2026-09-10" }, TODAY);
+    expect(a.total).toBe(2000);
+    expect(a.allExpenses).toBe(3000);
   });
 });

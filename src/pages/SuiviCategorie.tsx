@@ -5,7 +5,7 @@ import { useCategories } from "@/lib/queries";
 import { Money, Empty, useGoBack } from "@/components/ui";
 import { dayLabel, monthLabel } from "@shared/dates";
 import type { Transaction } from "@shared/types";
-import { PERIODS, type PeriodKey } from "./Suivi";
+import { PERIODS, periodParams, periodQuery, readPeriod } from "./Suivi";
 
 interface Range { from: string; to: string; granularity: "day" | "month" }
 
@@ -13,12 +13,13 @@ export function SuiviCategoriePage() {
   const { id } = useParams();
   const [params] = useSearchParams();
   const type = params.get("type") === "income" ? "income" : "expense";
-  const period = (PERIODS.some((p) => p.value === params.get("p")) ? params.get("p") : "1m") as PeriodKey;
+  const period = readPeriod(params);
+  const q = periodQuery(period);
   const categoryId = Number(id);
   const { data: categories = [] } = useCategories();
   const cat = categories.find((c) => c.id === categoryId);
   const parent = cat?.parentId ? categories.find((c) => c.id === cat.parentId) : null;
-  const { data: range } = useQuery({ queryKey: ["periodRange", period], queryFn: () => api.get<{ range: Range }>(`/api/stats/period?type=${type}&period=${period}`).then((r) => r.range) });
+  const { data: range } = useQuery({ queryKey: ["periodRange", type, q], queryFn: () => api.get<{ range: Range }>(`/api/stats/period?type=${type}&${q}`).then((r) => r.range) });
   const { data = [], isLoading } = useQuery({
     queryKey: ["catPeriodTx", categoryId, type, range?.from, range?.to],
     queryFn: () => api.get<Transaction[]>(`/api/transactions?categoryId=${categoryId}&type=${type}&from=${range!.from}&to=${range!.to}&limit=500`),
@@ -27,9 +28,9 @@ export function SuiviCategoriePage() {
   const groups = new Map<string, Transaction[]>();
   for (const t of data) groups.set(t.date, [...(groups.get(t.date) ?? []), t]);
   const total = data.reduce((s, t) => s + t.amount, 0);
-  const back = `/suivi?vue=${type === "income" ? "revenus" : "depenses"}&p=${period}`;
+  const back = `/suivi?${new URLSearchParams({ vue: type === "income" ? "revenus" : "depenses", ...periodParams(period) })}`;
   const goBack = useGoBack();
-  const periodLabel = PERIODS.find((p) => p.value === period)?.label;
+  const periodLabel = period.key === "perso" ? "Dates choisies" : PERIODS.find((p) => p.value === period.key)?.label;
 
   return (
     <div className="space-y-4">
@@ -37,7 +38,7 @@ export function SuiviCategoriePage() {
         <button className="btn-ghost shrink-0 px-3 py-2" onClick={goBack} aria-label="Retour">‹</button>
         <div className="min-w-0">
           <h1 className="truncate text-xl font-bold">{cat ? `${parent ? `${parent.icon ?? ""} ${parent.name} › ` : `${cat.icon ?? ""} `}${cat.name}` : "Catégorie"}</h1>
-          <p className="text-xs text-slate-500">{periodLabel}{range && ` · du ${range.from.slice(8, 10)}/${range.from.slice(5, 7)} au ${range.to.slice(8, 10)}/${range.to.slice(5, 7)}`} · <Link to={back} className="text-brand">retour à l'indicateur</Link></p>
+          <p className="text-xs text-slate-500">{periodLabel}{range && ` · du ${range.from.slice(8, 10)}/${range.from.slice(5, 7)}${range.from.slice(0, 4) !== range.to.slice(0, 4) ? `/${range.from.slice(0, 4)}` : ""} au ${range.to.slice(8, 10)}/${range.to.slice(5, 7)}${range.from.slice(0, 4) !== range.to.slice(0, 4) ? `/${range.to.slice(0, 4)}` : ""}`} · <Link to={back} className="text-brand">retour à l'indicateur</Link></p>
         </div>
       </div>
       <div className="flex items-baseline justify-between px-1">

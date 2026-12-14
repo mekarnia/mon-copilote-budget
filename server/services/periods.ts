@@ -4,8 +4,10 @@ import { formatCents } from "../../shared/money.js";
 
 export type PeriodKey = "7d" | "1m" | "6m" | "1y";
 export const PERIOD_KEYS: PeriodKey[] = ["7d", "1m", "6m", "1y"];
+/** Une période prédéfinie, ou un intervalle libre choisi par l'utilisateur (bornes incluses). */
+export type PeriodSpec = PeriodKey | { from: string; to: string };
 
-export interface PeriodRange { key: PeriodKey; from: string; to: string; prevFrom: string; prevTo: string; granularity: "day" | "month"; days: number }
+export interface PeriodRange { key: PeriodKey | "custom"; from: string; to: string; prevFrom: string; prevTo: string; granularity: "day" | "month"; days: number }
 export interface PeriodPoint { label: string; date: string; value: number; cumulative: number }
 export interface PeriodCategory { categoryId: number; name: string; icon: string | null; total: number; share: number }
 export interface PeriodStats {
@@ -20,8 +22,42 @@ export interface PeriodStats {
   byCategory: PeriodCategory[];
 }
 
+const ISO = /^\d{4}-\d{2}-\d{2}$/;
+const isIsoDate = (v: string | undefined): v is string => !!v && ISO.test(v) && !Number.isNaN(Date.parse(v)) && new Date(v).toISOString().slice(0, 10) === v;
+/** Au-delà, un graphique par jour devient illisible : on passe au mois. */
+const MAX_DAILY_DAYS = 62;
+/** Garde-fou : dix ans couvrent tout l'historique d'un budget familial. */
+const MAX_CUSTOM_DAYS = 3660;
+
+/** Lit la période d'une requête : `from`/`to` valides l'emportent, sinon `period`, sinon 1 mois. */
+export function periodSpecOf(q: { period?: string; from?: string; to?: string }): PeriodSpec {
+  if (isIsoDate(q.from) && isIsoDate(q.to)) {
+    let [from, to] = q.from <= q.to ? [q.from, q.to] : [q.to, q.from];
+    if (daysBetween(from, to) > MAX_CUSTOM_DAYS) from = addDays(to, -(MAX_CUSTOM_DAYS - 1));
+    return { from, to };
+  }
+  return PERIOD_KEYS.includes(q.period as PeriodKey) ? (q.period as PeriodKey) : "1m";
+}
+
+/** Clé courte et stable d'une période, pour les caches. */
+export function periodSpecKey(spec: PeriodSpec): string {
+  return typeof spec === "string" ? spec : `${spec.from}_${spec.to}`;
+}
+
+function daysBetween(from: string, to: string): number {
+  return Math.round((Date.parse(to) - Date.parse(from)) / 86400000) + 1;
+}
+
+/** Intervalle libre : la période précédente a la même durée et finit la veille du début. */
+export function customRange(from: string, to: string): PeriodRange {
+  const days = daysBetween(from, to);
+  return { key: "custom", from, to, prevFrom: addDays(from, -days), prevTo: addDays(from, -1), granularity: days <= MAX_DAILY_DAYS ? "day" : "month", days };
+}
+
 /** Bornes de la période et de la période précédente de même longueur. */
-export function periodRange(key: PeriodKey, today = todayIso()): PeriodRange {
+export function periodRange(spec: PeriodSpec, today = todayIso()): PeriodRange {
+  if (typeof spec === "object") return customRange(spec.from, spec.to);
+  const key = spec;
   if (key === "7d" || key === "1m") {
     const len = key === "7d" ? 7 : 30;
     const from = addDays(today, -(len - 1));
@@ -65,7 +101,7 @@ function buildPoints(byDay: Map<string, number>, from: string, to: string, granu
   return points;
 }
 
-export function periodStats(db: DB, type: "expense" | "income", key: PeriodKey, today = todayIso(), categoryFilter?: { ids: number[] }): PeriodStats {
+export function periodStats(db: DB, type: "expense" | "income", key: PeriodSpec, today = todayIso(), categoryFilter?: { ids: number[] }): PeriodStats {
   const range = periodRange(key, today);
   const cur = totalsByDay(db, type, range.from, range.to, categoryFilter);
   const prev = totalsByDay(db, type, range.prevFrom, range.prevTo, categoryFilter);
@@ -115,7 +151,7 @@ export function avoidableIds(db: DB): number[] {
   return (db.prepare("SELECT id FROM categories WHERE avoidable = 1").all() as unknown as { id: number }[]).map((r) => r.id);
 }
 
-export function avoidableStats(db: DB, key: PeriodKey, today = todayIso()): AvoidableStats {
+export function avoidableStats(db: DB, key: PeriodSpec, today = todayIso()): AvoidableStats {
   const ids = avoidableIds(db);
   const base = ids.length ? periodStats(db, "expense", key, today, { ids }) : { ...periodStats(db, "expense", key, today), total: 0, previousTotal: 0, deltaPct: null, perDay: 0, points: [], previousPoints: [], byCategory: [] };
   const all = periodStats(db, "expense", key, today);

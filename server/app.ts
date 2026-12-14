@@ -32,7 +32,7 @@ import * as importer from "./services/importer.js";
 import * as coach from "./services/coach.js";
 import { suggestHabits } from "./services/habits.js";
 import { stats } from "./services/stats.js";
-import { periodStats, PERIOD_KEYS, type PeriodKey } from "./services/periods.js";
+import { periodStats, periodSpecOf, type PeriodSpec } from "./services/periods.js";
 import { computeInsights } from "./services/insights.js";
 
 export interface AppOptions {
@@ -405,13 +405,14 @@ export function createApp({ db, uploadsDir, distDir }: AppOptions) {
 
   // Suivi
   api.get("/stats", (c) => c.json(stats(db, c.req.query("month") || currentMonth())));
-  const periodOf = (v: string | undefined): PeriodKey => (PERIOD_KEYS.includes(v as PeriodKey) ? (v as PeriodKey) : "1m");
+  // `period=7d|1m|6m|1y`, ou `from=AAAA-MM-JJ&to=AAAA-MM-JJ` pour des dates libres.
+  const periodOf = (c: { req: { query: (k: string) => string | undefined } }): PeriodSpec => periodSpecOf({ period: c.req.query("period"), from: c.req.query("from"), to: c.req.query("to") });
   api.get("/stats/period", (c) => {
     const type = c.req.query("type") === "income" ? "income" : "expense";
-    return c.json(periodStats(db, type, periodOf(c.req.query("period"))));
+    return c.json(periodStats(db, type, periodOf(c)));
   });
-  api.get("/stats/avoidable", (c) => c.json(coach.avoidableStats(db, periodOf(c.req.query("period")))));
-  api.get("/stats/avoidable/goal", async (c) => c.json({ goal: await coach.avoidableAiGoal(db, periodOf(c.req.query("period"))) }));
+  api.get("/stats/avoidable", (c) => c.json(coach.avoidableStats(db, periodOf(c))));
+  api.get("/stats/avoidable/goal", async (c) => c.json({ goal: await coach.avoidableAiGoal(db, periodOf(c)) }));
   api.put("/categories/:id/avoidable", async (c) => {
     const body = (await c.req.json()) as { avoidable?: boolean };
     const r = categories.setAvoidable(db, id(c.req.param("id")), body.avoidable === true);
