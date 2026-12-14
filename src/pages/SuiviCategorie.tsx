@@ -5,7 +5,7 @@ import { useCategories } from "@/lib/queries";
 import { Money, Empty, useGoBack } from "@/components/ui";
 import { dayLabel, monthLabel } from "@shared/dates";
 import type { Transaction } from "@shared/types";
-import { PERIODS, type PeriodKey } from "./Suivi";
+import { PERIODS, apiPeriod, readPeriod, urlPeriod } from "./Suivi";
 
 interface Range { from: string; to: string; granularity: "day" | "month" }
 
@@ -13,12 +13,12 @@ export function SuiviCategoriePage() {
   const { id } = useParams();
   const [params] = useSearchParams();
   const type = params.get("type") === "income" ? "income" : "expense";
-  const period = (PERIODS.some((p) => p.value === params.get("p")) ? params.get("p") : "1m") as PeriodKey;
+  const sel = readPeriod(params);
   const categoryId = Number(id);
   const { data: categories = [] } = useCategories();
   const cat = categories.find((c) => c.id === categoryId);
   const parent = cat?.parentId ? categories.find((c) => c.id === cat.parentId) : null;
-  const { data: range } = useQuery({ queryKey: ["periodRange", period], queryFn: () => api.get<{ range: Range }>(`/api/stats/period?type=${type}&period=${period}`).then((r) => r.range) });
+  const { data: range } = useQuery({ queryKey: ["periodRange", type, sel.period, sel.from, sel.to], queryFn: () => api.get<{ range: Range }>(`/api/stats/period?type=${type}&${apiPeriod(sel)}`).then((r) => r.range) });
   const { data = [], isLoading } = useQuery({
     queryKey: ["catPeriodTx", categoryId, type, range?.from, range?.to],
     queryFn: () => api.get<Transaction[]>(`/api/transactions?categoryId=${categoryId}&type=${type}&from=${range!.from}&to=${range!.to}&limit=500`),
@@ -27,9 +27,9 @@ export function SuiviCategoriePage() {
   const groups = new Map<string, Transaction[]>();
   for (const t of data) groups.set(t.date, [...(groups.get(t.date) ?? []), t]);
   const total = data.reduce((s, t) => s + t.amount, 0);
-  const back = `/suivi?vue=${type === "income" ? "revenus" : "depenses"}&p=${period}`;
+  const back = `/suivi?vue=${type === "income" ? "revenus" : "depenses"}&${urlPeriod(sel)}`;
   const goBack = useGoBack();
-  const periodLabel = PERIODS.find((p) => p.value === period)?.label;
+  const periodLabel = sel.period === "custom" ? "Période choisie" : PERIODS.find((p) => p.value === sel.period)?.label;
 
   return (
     <div className="space-y-4">

@@ -7,7 +7,7 @@ import { financialBriefing } from "./briefing.js";
 import { mesurer } from "./aiUsage.js";
 import { DONNEES_NON_FIABLES, texteSur } from "./securite.js";
 import { suggestBudgets, type BudgetSuggestion } from "./budgets.js";
-import { avoidableStats, type AvoidableGoal, type PeriodKey } from "./periods.js";
+import { avoidableStats, type AvoidableGoal, type PeriodInput } from "./periods.js";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { z } from "zod";
 
@@ -261,10 +261,11 @@ const goalSchema = z.object({
 });
 
 /** Objectif rédigé par l'IA pour les dépenses évitables ; renvoie l'objectif calculé si pas de clé ou en cas d'échec. Cache par jour et par montant. */
-export async function avoidableAiGoal(db: DB, period: PeriodKey, today = todayIso()): Promise<AvoidableGoal | null> {
+export async function avoidableAiGoal(db: DB, period: PeriodInput, today = todayIso()): Promise<AvoidableGoal | null> {
   const stats = avoidableStats(db, period, today);
   if (!stats.goal || stats.total <= 0) return null;
-  const cacheKey = `goal:${period}`;
+  const periodName = typeof period === "string" ? period : `du ${period.from} au ${period.to}`;
+  const cacheKey = typeof period === "string" ? `goal:${period}` : `goal:custom:${period.from}:${period.to}`;
   const cached = db.prepare("SELECT value FROM settings WHERE key = ?").get(cacheKey) as { value: string } | undefined;
   if (cached) {
     const c = JSON.parse(cached.value) as { date: string; total: number; goal: AvoidableGoal };
@@ -282,7 +283,7 @@ export async function avoidableAiGoal(db: DB, period: PeriodKey, today = todayIs
       messages: [{
         role: "user",
         content: JSON.stringify({
-          period, total_da: stats.total / 100, previous_total_da: stats.previousTotal / 100, share_of_all_expenses: Math.round(stats.shareOfExpenses * 100),
+          period: periodName, total_da: stats.total / 100, previous_total_da: stats.previousTotal / 100, share_of_all_expenses: Math.round(stats.shareOfExpenses * 100),
           computed_target_da: calcule.target / 100, project: calcule.projectName,
           by_category: stats.byCategory.map((c) => ({ name: texteSur(c.name, 40), total_da: c.total / 100, share: Math.round(c.share * 100) })),
           // Ces libellés viennent des relevés de banque, donc des commerçants :

@@ -2,10 +2,35 @@ import type { DB } from "../db.js";
 import { addDays, monthBounds, shiftMonth, todayIso } from "../../shared/dates.js";
 import { formatCents } from "../../shared/money.js";
 
-export type PeriodKey = "7d" | "1m" | "6m" | "1y";
-export const PERIOD_KEYS: PeriodKey[] = ["7d", "1m", "6m", "1y"];
+export type PresetKey = "7d" | "1m" | "6m" | "1y";
+/** « custom » : période libre entre deux dates choisies par l'utilisateur. */
+export type PeriodKey = PresetKey | "custom";
+export const PERIOD_KEYS: PresetKey[] = ["7d", "1m", "6m", "1y"];
+/** Une période prédéfinie, ou des bornes déjà calculées (période libre). */
+export type PeriodInput = PresetKey | PeriodRange;
 
 export interface PeriodRange { key: PeriodKey; from: string; to: string; prevFrom: string; prevTo: string; granularity: "day" | "month"; days: number }
+
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+const isValidIso = (s: string | undefined): s is string => !!s && ISO_DATE.test(s) && !Number.isNaN(Date.parse(`${s}T00:00:00Z`)) && new Date(`${s}T00:00:00Z`).toISOString().startsWith(s);
+/** Au-delà, une période libre est regroupée par mois plutôt que par jour. */
+export const CUSTOM_DAY_LIMIT = 62;
+/** Garde-fou : une période libre ne dépasse pas 5 ans. */
+export const CUSTOM_MAX_DAYS = 366 * 5;
+
+/**
+ * Période libre entre deux dates (incluses). Renvoie null si une date est invalide.
+ * Les dates inversées sont remises dans l'ordre ; la période précédente a la même longueur et finit la veille.
+ */
+export function customRange(from: string | undefined, to: string | undefined): PeriodRange | null {
+  if (!isValidIso(from) || !isValidIso(to)) return null;
+  let [a, b] = from <= to ? [from, to] : [to, from];
+  let days = Math.round((Date.parse(b) - Date.parse(a)) / 86400000) + 1;
+  if (days > CUSTOM_MAX_DAYS) { a = addDays(b, -(CUSTOM_MAX_DAYS - 1)); days = CUSTOM_MAX_DAYS; }
+  return { key: "custom", from: a, to: b, prevFrom: addDays(a, -days), prevTo: addDays(a, -1), granularity: days <= CUSTOM_DAY_LIMIT ? "day" : "month", days };
+}
+
+const resolve = (input: PeriodInput, today: string): PeriodRange => (typeof input === "string" ? periodRange(input, today) : input);
 export interface PeriodPoint { label: string; date: string; value: number; cumulative: number }
 export interface PeriodCategory { categoryId: number; name: string; icon: string | null; total: number; share: number }
 export interface PeriodStats {
@@ -21,7 +46,7 @@ export interface PeriodStats {
 }
 
 /** Bornes de la période et de la période précédente de même longueur. */
-export function periodRange(key: PeriodKey, today = todayIso()): PeriodRange {
+export function periodRange(key: PresetKey, today = todayIso()): PeriodRange {
   if (key === "7d" || key === "1m") {
     const len = key === "7d" ? 7 : 30;
     const from = addDays(today, -(len - 1));
@@ -65,8 +90,8 @@ function buildPoints(byDay: Map<string, number>, from: string, to: string, granu
   return points;
 }
 
-export function periodStats(db: DB, type: "expense" | "income", key: PeriodKey, today = todayIso(), categoryFilter?: { ids: number[] }): PeriodStats {
-  const range = periodRange(key, today);
+export function periodStats(db: DB, type: "expense" | "income", key: PeriodInput, today = todayIso(), categoryFilter?: { ids: number[] }): PeriodStats {
+  const range = resolve(key, today);
   const cur = totalsByDay(db, type, range.from, range.to, categoryFilter);
   const prev = totalsByDay(db, type, range.prevFrom, range.prevTo, categoryFilter);
   const points = buildPoints(cur, range.from, range.to, range.granularity);
@@ -115,7 +140,7 @@ export function avoidableIds(db: DB): number[] {
   return (db.prepare("SELECT id FROM categories WHERE avoidable = 1").all() as unknown as { id: number }[]).map((r) => r.id);
 }
 
-export function avoidableStats(db: DB, key: PeriodKey, today = todayIso()): AvoidableStats {
+export function avoidableStats(db: DB, key: PeriodInput, today = todayIso()): AvoidableStats {
   const ids = avoidableIds(db);
   const base = ids.length ? periodStats(db, "expense", key, today, { ids }) : { ...periodStats(db, "expense", key, today), total: 0, previousTotal: 0, deltaPct: null, perDay: 0, points: [], previousPoints: [], byCategory: [] };
   const all = periodStats(db, "expense", key, today);

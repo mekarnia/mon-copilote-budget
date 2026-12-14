@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { memDb, catId, walletId } from "./helpers.js";
 import { createTransaction } from "../server/services/transactions.js";
-import { avoidableStats, periodRange, periodStats } from "../server/services/periods.js";
+import { avoidableStats, customRange, periodRange, periodStats } from "../server/services/periods.js";
 
 const TODAY = "2026-09-12";
 function exp(db: ReturnType<typeof memDb>, amount: number, date: string, cat: string) {
@@ -57,5 +57,31 @@ describe("périodes", () => {
     expect(a.goal?.saving).toBe(140000);
     expect(a.goal?.generatedBy).toBe("template");
     expect(a.goal?.actions.length).toBeGreaterThan(0);
+  });
+
+  it("période libre entre deux dates : bornes, période précédente et granularité", () => {
+    expect(customRange("2026-09-01", "2026-09-10")).toMatchObject({ key: "custom", from: "2026-09-01", to: "2026-09-10", prevFrom: "2026-08-22", prevTo: "2026-08-31", granularity: "day", days: 10 });
+    expect(customRange("2026-09-10", "2026-09-01")).toMatchObject({ from: "2026-09-01", to: "2026-09-10" }); // dates inversées remises dans l'ordre
+    expect(customRange("2026-01-01", "2026-06-30")).toMatchObject({ granularity: "month", days: 181 });
+    expect(customRange("2026-02-30", "2026-03-01")).toBeNull();
+    expect(customRange("hier", "2026-03-01")).toBeNull();
+    expect(customRange(undefined, "2026-03-01")).toBeNull();
+  });
+
+  it("période libre : total, catégories et évitables suivent les dates choisies", () => {
+    const db = memDb();
+    exp(db, 1000, "2026-08-31", "Supermarché"); // la veille : période précédente
+    exp(db, 2000, "2026-09-02", "Supermarché"); exp(db, 3000, "2026-09-05", "Restaurant");
+    exp(db, 9000, "2026-09-06", "Restaurant"); // hors période
+    const r = customRange("2026-09-02", "2026-09-05")!;
+    const s = periodStats(db, "expense", r, TODAY);
+    expect(s.total).toBe(5000);
+    expect(s.previousTotal).toBe(1000);
+    expect(s.points).toHaveLength(4);
+    expect(s.points[3].cumulative).toBe(5000);
+    expect(s.byCategory.map((c) => [c.name, c.total])).toEqual([["Sorties et loisirs", 3000], ["Courses", 2000]]);
+    const a = avoidableStats(db, r, TODAY);
+    expect(a.total).toBe(3000);
+    expect(a.allExpenses).toBe(5000);
   });
 });
